@@ -5,7 +5,6 @@ import NextAuthProvider from "../components/providers/NextAuthProvider";
 import { AppShell } from "@/components/app/AppShell";
 import { InstallPrompt } from "@/components/app/InstallPrompt";
 import { MetronomeController } from "@/components/app/MetronomeController";
-import { Splash } from "@/components/app/Splash";
 import { Toaster } from "@/components/ui/Toaster";
 
 const manrope = Manrope({ subsets: ["latin"], variable: "--font-manrope", display: "swap" });
@@ -55,16 +54,15 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="en" suppressHydrationWarning className={`${manrope.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable}`}>
       <head>
-        {/* Before the first paint: if this tab was on Stage, hide the normal pages so a refresh doesn't flash them; skip the splash after its first showing. */}
+        {/* Before the first paint: if this tab was on Stage, hide the normal pages so a refresh doesn't flash them */}
         <script
           dangerouslySetInnerHTML={{
             __html:
-              'try{var d=document.documentElement;if(sessionStorage.getItem("gruv-stage")==="1")d.setAttribute("data-stage-restore","");if(sessionStorage.getItem("gruv-splash")==="1")d.setAttribute("data-splash-seen","")}catch(e){}',
+              'try{if(sessionStorage.getItem("gruv-stage")==="1")document.documentElement.setAttribute("data-stage-restore","")}catch(e){}',
           }}
         />
       </head>
       <body className="antialiased">
-        <Splash />
         <NextAuthProvider>
           <MetronomeController />
           <AppShell>{children}</AppShell>
