@@ -19,8 +19,8 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: { default: "GRUV — Stage-Ready Sequencer", template: "%s — GRUV" },
-  description: "Stage-ready sequencer for drummers",
+  title: { default: "GRUV — Stage-Ready Chart Sequencer", template: "%s — GRUV" },
+  description: "Stage-ready chart sequencer for drummers",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,

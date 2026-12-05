@@ -2,7 +2,7 @@ import { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'GRUV - Stage-Ready Sequencer',
+    name: 'GRUV', // the splash icon already carries the "Stage-Ready Chart Sequencer" tagline
     short_name: 'GRUV',
     description: 'Zero-latency metronome and sequencer for drummers.',
     start_url: '/',

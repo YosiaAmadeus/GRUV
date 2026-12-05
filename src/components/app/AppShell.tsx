@@ -118,7 +118,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <aside className="app-sidebar fixed inset-y-0 left-0 z-30 w-60 flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar p-4">
           <div className="flex flex-col items-center px-2 py-2 text-center">
             <Logo />
-            <p className="mt-2 text-xs text-muted-foreground">Lock the tempo, find your Gruv.</p>
+            {/* One line: it needs the sidebar's full inner width, so it steps out of the block's side padding. */}
+            <p className="-mx-2 mt-2 whitespace-nowrap text-xs text-muted-foreground">Sequence your chart, own your Gruv.</p>
           </div>
           <nav aria-label="Main" className="mt-6 flex flex-col gap-1">
             {NAV.map(({ href, label, icon: Icon }) => {
