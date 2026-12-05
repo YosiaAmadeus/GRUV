@@ -1,52 +1,45 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Inter } from "next/font/google";
+import { JetBrains_Mono, Manrope, Space_Grotesk } from "next/font/google";
 import "./globals.css";
 import NextAuthProvider from "../components/providers/NextAuthProvider";
+import { AppShell } from "@/components/app/AppShell";
+import { MetronomeController } from "@/components/app/MetronomeController";
+import { Toaster } from "@/components/ui/Toaster";
 
-// 1. Inisialisasi font Inter di sini
-const inter = Inter({ subsets: ["latin"] });
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+const manrope = Manrope({ subsets: ["latin"], variable: "--font-manrope", display: "swap" });
+const spaceGrotesk = Space_Grotesk({ subsets: ["latin"], variable: "--font-space-grotesk", display: "swap" });
+const jetbrainsMono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains-mono", display: "swap" });
 
 export const viewport: Viewport = {
-  themeColor: "#10b981", // Emerald 500
+  themeColor: "#0b0e0e",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export const metadata: Metadata = {
-  title: "GRUV",
+  title: { default: "GRUV — Stage-Ready Sequencer", template: "%s — GRUV" },
   description: "Stage-ready sequencer for drummers",
   manifest: "/manifest.webmanifest",
+  appleWebApp: { capable: true, title: "GRUV", statusBarStyle: "black-translucent" },
   icons: {
     icon: [
-      { url: '/logo/favicon-16.png', sizes: '16x16', type: 'image/png' },
-      { url: '/logo/favicon-32.png', sizes: '32x32', type: 'image/png' },
-      { url: '/logo/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: "/logo/favicon-16.png", sizes: "16x16", type: "image/png" },
+      { url: "/logo/favicon-32.png", sizes: "32x32", type: "image/png" },
+      { url: "/logo/icon-192.png", sizes: "192x192", type: "image/png" },
     ],
-    apple: [
-      { url: '/logo/apple-touch-icon.png', sizes: '180x180', type: 'image/png' },
-    ],
+    apple: [{ url: "/logo/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
   },
-  themeColor: '#000000',
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
-      <body className={`${inter.className} ${geistSans.variable} ${geistMono.variable} antialiased`}>
+    <html lang="en" className={`${manrope.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable}`}>
+      <body className="antialiased">
         <NextAuthProvider>
-          {children}
+          <MetronomeController />
+          <AppShell>{children}</AppShell>
+          <Toaster />
         </NextAuthProvider>
       </body>
     </html>

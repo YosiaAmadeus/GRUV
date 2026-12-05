@@ -1,439 +1,670 @@
+import { accentBeats, type SoundKit } from "../music";
+
+/** What the UI shows for one scheduled note, delivered when the note is actually heard. */
+export interface TickEvent {
+  /** 0-based beat inside the bar. */
+  beat: number;
+  /** 0-based subdivision inside the beat (0 = the beat itself). */
+  sub: number;
+  /** 1-based bar number. During the count-in this is the count-in bar (1 or 2). */
+  bar: number;
+  countIn: boolean;
+  /** Count-in word shown on screen ("INTRO", "2", "•"); null outside the count-in. */
+  countText: string | null;
+}
+
+type Listener = (event: TickEvent | null) => void; // null = stopped
+
+const TICK_MS = 25;
+const LOOKAHEAD_VISIBLE = 0.1; // seconds of audio scheduled ahead while the page is visible
+const LOOKAHEAD_HIDDEN = 1.5; // background timers can be throttled to ~1s, so schedule further ahead
+const MAX_VISUAL_QUEUE = 256;
+const WEAK_BEAT_GAIN = 0.55; // non-accented beats in x/8 meters
+
+const TICKER_SOURCE =
+  "var id=null;onmessage=function(e){if(e.data==='start'){if(id===null)id=setInterval(function(){postMessage(0)}," +
+  TICK_MS +
+  ")}else{clearInterval(id);id=null}}";
+
+/** 0.1 s of silence as a WAV data URI (8-bit mono). */
+function silentWavDataUri(): string {
+  const sampleRate = 8000;
+  const samples = 800;
+  const buf = new Uint8Array(44 + samples);
+  const view = new DataView(buf.buffer);
+  const text = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) buf[offset + i] = s.charCodeAt(i);
+  };
+  text(0, "RIFF");
+  view.setUint32(4, 36 + samples, true);
+  text(8, "WAVE");
+  text(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  text(36, "data");
+  view.setUint32(40, samples, true);
+  buf.fill(128, 44); // 8-bit PCM silence is 128
+  let bin = "";
+  buf.forEach((b) => (bin += String.fromCharCode(b)));
+  return `data:audio/wav;base64,${btoa(bin)}`;
+}
+
+function isIos(): boolean {
+  return /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+/** Count-in words for the 2-bar cue. Bar 1 is "half time", bar 2 counts every beat. */
+function countInWord(beats: number, bar: number, beatInBar: number): { vocalKey: string; word: string } {
+  if (bar === 1) {
+    if (beatInBar === 1) return { vocalKey: "intro", word: "INTRO" };
+    const marks: Record<number, Record<number, string>> = {
+      4: { 3: "2" },
+      6: { 4: "2" },
+      7: { 5: "2" },
+      8: { 3: "2", 5: "3", 7: "4" },
+      12: { 7: "2" },
+    };
+    const key = marks[beats]?.[beatInBar];
+    return key ? { vocalKey: key, word: key } : { vocalKey: "", word: "•" };
+  }
+  if (beats === 12) {
+    // 12/8: count the four dotted-quarter pulses instead of twelve eighths.
+    const pulse = [1, 4, 7, 10].indexOf(beatInBar);
+    return pulse >= 0 ? { vocalKey: String(pulse + 1), word: String(pulse + 1) } : { vocalKey: "", word: "•" };
+  }
+  return { vocalKey: String(beatInBar), word: String(beatInBar) };
+}
+
 export class MetronomeEngine {
-  public audioContext: AudioContext | null = null;
-  private masterCompressor: DynamicsCompressorNode | null = null;
-  private nextNoteTime: number = 0;
-  private timerID: number | null = null;
-  
-  private bpm: number = 120;
-  private beatsPerBar: number = 4;
-  private subdivision: number = 1;
-  
-  public isPlaying: boolean = false;
-  private currentBeat: number = 0;
-  private currentSubdivisionNote: number = 0;
-  private isMuted: boolean = false;
-
-  // SOUND KITS & COUNT-IN STATE
-  public soundType: 'digital' | 'woodblock' | 'hihat' | 'shaker' | 'techno' = 'digital';
-  public countInEnabled: boolean = false;
-  public isCountingIn: boolean = false;
-  private countInBeatIndex: number = 0;
-
+  private ctx: AudioContext | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private master: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private vocalBuffers: Record<string, AudioBuffer> = {};
 
-  public onBeatVisual?: (beat: number, sub: number, isCountIn?: boolean, countText?: string) => void;
+  // Settings
+  private bpm = 120;
+  private beatsPerBar = 4;
+  private beatUnit = 4;
+  private accents = accentBeats(4, 4);
+  private subdivision = 1;
+  private soundType: SoundKit = "digital";
+  private countInEnabled = false;
+  private countInVoice = true;
+  private volume = 1;
+  private muted = false;
 
-  constructor() {
-    if (typeof window !== 'undefined') {
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      this.audioContext = new AudioContextClass();
-      
-      // SETUP COMPRESSOR
-      this.masterCompressor = this.audioContext.createDynamicsCompressor();
-      this.masterCompressor.threshold.setValueAtTime(-5, this.audioContext.currentTime); // Mulai nahan lebih awal agar tidak sakit di telinga
-      this.masterCompressor.knee.setValueAtTime(12, this.audioContext.currentTime); // Lekukan transisi yang sangat halus
-      this.masterCompressor.ratio.setValueAtTime(20, this.audioContext.currentTime); // Tahan sekuat tembok bata
-      this.masterCompressor.attack.setValueAtTime(0.001, this.audioContext.currentTime); // Tangkap sangat cepat
-      this.masterCompressor.release.setValueAtTime(0.05, this.audioContext.currentTime); // Lepas cepat agar memantul
-      
-      this.masterCompressor.connect(this.audioContext.destination);
+  // Transport
+  private playing = false;
+  private nextNoteTime = 0;
+  private currentBeat = 0;
+  private currentSub = 0;
+  private currentBar = 1;
+  private countingIn = false;
+  private countInBeatIndex = 0;
 
-      this.createNoiseBuffer();
-      this.loadVocalSamples();
+  // Timing / bookkeeping
+  private silentEl: HTMLAudioElement | null = null;
+  private worker: Worker | null = null;
+  private workerFailed = false;
+  private timeoutId: number | null = null;
+  private rafId = 0;
+  private visualQueue: Array<TickEvent & { time: number }> = [];
+  private scheduled: Array<{ node: AudioScheduledSourceNode; time: number }> = [];
+  private listeners = new Set<Listener>();
+
+  get isPlaying() {
+    return this.playing;
+  }
+
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** Create/resume the AudioContext. Call from a user gesture (required on iOS). */
+  unlock() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (ctx.state !== "running") void ctx.resume().catch(() => {});
+    try {
+      // A silent buffer unlocks output on older iOS Safari.
+      const src = ctx.createBufferSource();
+      src.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore
     }
   }
 
-  // Generate White Noise untuk Shaker & Hi-hat
-  private createNoiseBuffer() {
-    if (!this.audioContext) return;
-    const bufferSize = this.audioContext.sampleRate * 2; 
-    this.noiseBuffer = this.audioContext.createBuffer(1, bufferSize, this.audioContext.sampleRate);
-    const output = this.noiseBuffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      output[i] = Math.random() * 2 - 1;
-    }
+  /** Create the AudioContext early (it stays suspended until a tap) so samples are decoded before the first play. */
+  prepare() {
+    this.ensureContext();
   }
 
-  // Memuat file suara Vocal dari folder public/sounds/
-  private async loadVocalSamples() {
-    if (!this.audioContext) return;
-    const files = ['intro', '1', '2', '3', '4', '5', '6', '7', '8'];
-    for (const file of files) {
+  /** Resume after the OS suspended/interrupted audio (phone call, app switch). */
+  resume() {
+    if (this.ctx && this.ctx.state !== "running") void this.ctx.resume().catch(() => {});
+  }
+
+  setBpm(bpm: number) {
+    // Reject nonsense (NaN, 0, negative, huge): a tiny interval would spin the scheduler loop forever.
+    if (Number.isFinite(bpm) && bpm >= 20 && bpm <= 400) this.bpm = bpm;
+  }
+
+  setTimeSignature(beats: number, unit: number) {
+    if (!Number.isInteger(beats) || beats < 1 || beats > 16) return;
+    this.beatsPerBar = beats;
+    this.beatUnit = unit;
+    this.accents = accentBeats(beats, unit);
+    // Changing meter mid-song: never leave the beat counter past the end of the new bar.
+    if (this.currentBeat >= beats) this.currentBeat = 0;
+  }
+
+  setSubdivision(sub: number) {
+    if (Number.isInteger(sub) && sub >= 1 && sub <= 8) this.subdivision = sub;
+  }
+
+  setSoundType(type: SoundKit) {
+    this.soundType = type;
+  }
+
+  setCountIn(enabled: boolean) {
+    this.countInEnabled = enabled;
+  }
+
+  setCountInVoice(enabled: boolean) {
+    this.countInVoice = enabled;
+  }
+
+  setVolume(volume: number) {
+    this.volume = Math.min(1, Math.max(0, volume));
+    this.applyGain();
+  }
+
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    this.applyGain();
+  }
+
+  /** Start playback. Must run inside a user gesture handler on iOS. Returns false when audio is unavailable. */
+  start(): boolean {
+    if (this.playing) return true;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+    if (ctx.state !== "running") void ctx.resume().catch(() => {});
+
+    this.playing = true;
+    this.currentBeat = 0;
+    this.currentSub = 0;
+    this.currentBar = 1;
+    this.countingIn = this.countInEnabled;
+    this.countInBeatIndex = 0;
+    this.visualQueue = [];
+    this.nextNoteTime = ctx.currentTime + 0.05;
+
+    this.startSilentKeepAlive();
+    this.startTicker();
+    this.schedule();
+    this.startVisualLoop();
+    return true;
+  }
+
+  stop() {
+    if (!this.playing) return;
+    this.playing = false;
+    this.countingIn = false;
+    this.stopTicker();
+    this.silentEl?.pause();
+    cancelAnimationFrame(this.rafId);
+    // Drop clicks that were scheduled ahead but haven't sounded yet.
+    if (this.ctx) this.cancelScheduledAfter(this.ctx.currentTime);
+    this.visualQueue = [];
+    this.emit(null);
+  }
+
+  /** Restart the bar at beat 1 right now (skips any remaining count-in). */
+  sync() {
+    const ctx = this.ctx;
+    if (!this.playing || !ctx) return;
+    const now = ctx.currentTime;
+    this.cancelScheduledAfter(now);
+    this.visualQueue = this.visualQueue.filter((e) => e.time <= now);
+    this.currentBeat = 0;
+    this.currentSub = 0;
+    this.currentBar = 1;
+    this.countingIn = false;
+    this.nextNoteTime = now;
+    this.schedule();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Setup
+
+  private ensureContext(): AudioContext | null {
+    if (this.ctx) return this.ctx;
+    if (typeof window === "undefined") return null;
+    const AudioContextClass =
+      window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return null;
+
+    // iOS 17+: let Web Audio play even when the ring/silent switch is on.
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    if (nav.audioSession) {
       try {
-        const response = await fetch(`/sounds/vocal-${file}.wav`);
-        if (response.ok) {
-          const arrayBuffer = await response.arrayBuffer();
-          this.vocalBuffers[file] = await this.audioContext.decodeAudioData(arrayBuffer);
+        nav.audioSession.type = "playback";
+      } catch {
+        // ignore
+      }
+    }
+
+    const ctx = new AudioContextClass({ latencyHint: "interactive" });
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-5, ctx.currentTime);
+    compressor.knee.setValueAtTime(12, ctx.currentTime);
+    compressor.ratio.setValueAtTime(20, ctx.currentTime);
+    compressor.attack.setValueAtTime(0.001, ctx.currentTime);
+    compressor.release.setValueAtTime(0.05, ctx.currentTime);
+
+    const master = ctx.createGain();
+    master.gain.value = this.muted ? 0 : this.volume;
+    compressor.connect(master);
+    master.connect(ctx.destination);
+
+    // A phone call or app switch can suspend/interrupt the context mid-song; try to bring it back.
+    ctx.onstatechange = () => {
+      if (this.playing && ctx.state !== "running") void ctx.resume().catch(() => {});
+    };
+
+    this.ctx = ctx;
+    this.compressor = compressor;
+    this.master = master;
+    this.createNoiseBuffer();
+    void this.loadVocalSamples();
+
+    // Fill a longer buffer right before the page goes to the background.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) this.schedule();
+    });
+
+    return ctx;
+  }
+
+  private createNoiseBuffer() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const size = ctx.sampleRate * 2;
+    this.noiseBuffer = ctx.createBuffer(1, size, ctx.sampleRate);
+    const data = this.noiseBuffer.getChannelData(0);
+    for (let i = 0; i < size; i++) data[i] = Math.random() * 2 - 1;
+  }
+
+  private async loadVocalSamples() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const files = ["intro", "1", "2", "3", "4", "5", "6", "7", "8"];
+    await Promise.all(
+      files.map(async (file) => {
+        try {
+          const res = await fetch(`/sounds/vocal-${file}.wav`);
+          if (!res.ok) return;
+          this.vocalBuffers[file] = await ctx.decodeAudioData(await res.arrayBuffer());
+        } catch {
+          // Missing sample: playVocalCount falls back to a tone.
         }
-      } catch (e) {
-        // Abaikan jika file tidak ada, mesin akan otomatis menggunakan nada fallback
+      }),
+    );
+  }
+
+  private applyGain() {
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.01);
+    }
+  }
+
+  /**
+   * iPhones with the Silent switch on mute plain Web Audio. Older iOS has no navigator.audioSession,
+   * so a looping silent <audio> element (started inside the tap that starts playback) moves the page
+   * to the "playback" session. Newer iOS is handled in ensureContext().
+   */
+  private startSilentKeepAlive() {
+    const nav = navigator as Navigator & { audioSession?: unknown };
+    if (nav.audioSession || !isIos()) return;
+    try {
+      if (!this.silentEl) {
+        const el = new Audio(silentWavDataUri());
+        el.loop = true;
+        el.setAttribute("playsinline", "");
+        this.silentEl = el;
+      }
+      void this.silentEl.play().catch(() => {});
+    } catch {
+      // ignore
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Timing
+
+  private startTicker() {
+    if (!this.worker && !this.workerFailed && typeof Worker !== "undefined") {
+      try {
+        const url = URL.createObjectURL(new Blob([TICKER_SOURCE], { type: "text/javascript" }));
+        const worker = new Worker(url);
+        worker.onmessage = () => this.schedule();
+        worker.onerror = () => {
+          this.workerFailed = true;
+          worker.terminate();
+          this.worker = null;
+          if (this.playing) this.loopTimeout();
+        };
+        this.worker = worker;
+      } catch {
+        this.workerFailed = true;
+        this.worker = null;
       }
     }
+    if (this.worker) this.worker.postMessage("start");
+    else this.loopTimeout();
   }
 
-  public unlock() {
-    if (this.audioContext && this.audioContext.state === 'suspended') {
-      this.audioContext.resume();
-      const osc = this.audioContext.createOscillator();
-      // Lewatkan unlock ke compressor juga
-      if (this.masterCompressor) osc.connect(this.masterCompressor); 
-      else osc.connect(this.audioContext.destination);
-      osc.start();
-      osc.stop();
-    }
-  }
-
-  public setBpm(bpm: number) { this.bpm = bpm; }
-  public setBeatsPerBar(beats: number) { this.beatsPerBar = beats; }
-  public setSubdivision(sub: number) { this.subdivision = sub; }
-  public setMuted(muted: boolean) { this.isMuted = muted; }
-  public setSoundType(type: 'digital' | 'woodblock' | 'hihat' | 'shaker' | 'techno') { this.soundType = type; }
-  public setCountIn(enabled: boolean) { this.countInEnabled = enabled; }
-
-  public start() {
-    if (this.isPlaying) return;
-    this.isPlaying = true;
-    if (!this.audioContext) this.unlock();
-    if (this.audioContext && this.audioContext.state === 'suspended') this.audioContext.resume();
-
-    this.currentBeat = 0;
-    this.currentSubdivisionNote = 0;
-    this.nextNoteTime = this.audioContext!.currentTime;
-    
-    // Setup Count-in
-    if (this.countInEnabled) {
-      this.isCountingIn = true;
-      this.countInBeatIndex = 0;
-    } else {
-      this.isCountingIn = false;
-    }
-
-    this.scheduler();
-  }
-
-  public stop() {
-    this.isPlaying = false;
-    this.isCountingIn = false;
-    if (this.timerID !== null) window.clearTimeout(this.timerID);
-  }
-
-  public sync() {
-    this.currentBeat = 0;
-    this.currentSubdivisionNote = 0;
-      this.isCountingIn = false;
-    if (this.audioContext) this.nextNoteTime = this.audioContext.currentTime;
-  }
-
-  private scheduler() {
-    while (this.audioContext && this.nextNoteTime < this.audioContext.currentTime + 0.1) {
-      if (this.isCountingIn) {
-        this.scheduleCountInBeat();
-      } else {
-        this.scheduleRegularBeat();
-      }
-    }
-    if (this.isPlaying) {
-      this.timerID = window.setTimeout(() => this.scheduler(), 25);
+  private stopTicker() {
+    this.worker?.postMessage("stop");
+    if (this.timeoutId !== null) {
+      window.clearTimeout(this.timeoutId);
+      this.timeoutId = null;
     }
   }
 
-// --- LOGIKA HITUNGAN 2 BAR (MENDUKUNG RHYTHM PATTERN / SUBDIVISION) ---
-  private scheduleCountInBeat() {
-    const totalCountBeats = this.beatsPerBar * 2; 
-    const barNumber = Math.floor(this.countInBeatIndex / this.beatsPerBar) + 1; 
-    const beatInBar = (this.countInBeatIndex % this.beatsPerBar) + 1; 
-    
-    // HANYA MAIN VOKAL & TAMPILKAN TEKS DI KETUKAN UTAMA (Subdivisi ke-0)
-    if (this.currentSubdivisionNote === 0) {
-      let vocalKey = '';
-      let displayWord = '';
-
-      if (barNumber === 1) {
-        // RULE: BAR KE-1 (HALF-TIME LOGIC)
-        switch (this.beatsPerBar) {
-          case 4:
-            if (beatInBar === 1) { vocalKey = 'intro'; displayWord = 'INTRO'; }
-            else if (beatInBar === 3) { vocalKey = '2'; displayWord = '2'; }
-            else { displayWord = '•'; } 
-            break;
-          case 3:
-            if (beatInBar === 1) { vocalKey = 'intro'; displayWord = 'INTRO'; }
-            else { displayWord = '•'; }
-            break;
-          case 6:
-            if (beatInBar === 1) { vocalKey = 'intro'; displayWord = 'INTRO'; }
-            else if (beatInBar === 4) { vocalKey = '2'; displayWord = '2'; }
-            else { displayWord = '•'; }
-            break;
-          case 7:
-            if (beatInBar === 1) { vocalKey = 'intro'; displayWord = 'INTRO'; }
-            else if (beatInBar === 5) { vocalKey = '2'; displayWord = '2'; }
-            else { displayWord = '•'; }
-            break;
-          case 8:
-            if (beatInBar === 1) { vocalKey = 'intro'; displayWord = 'INTRO'; }
-            else if (beatInBar === 3) { vocalKey = '2'; displayWord = '2'; }
-            else if (beatInBar === 5) { vocalKey = '3'; displayWord = '3'; }
-            else if (beatInBar === 7) { vocalKey = '4'; displayWord = '4'; }
-            else { displayWord = '•'; }
-            break;
-          default:
-            if (beatInBar === 1) { vocalKey = 'intro'; displayWord = 'INTRO'; }
-            else { displayWord = '•'; }
-            break;
-        }
-      } 
-      else {
-        // RULE: BAR KE-2 (FULL-TIME LOGIC)
-        vocalKey = beatInBar.toString(); 
-        displayWord = vocalKey;
-      }
-
-      // Bunyikan Click Utama (Keras) & Suara Vokal (Jika Ada)
-      const isFirstBeatOfBar = (beatInBar === 1);
-      this.playSoundKit(this.nextNoteTime, true, isFirstBeatOfBar);
-
-      if (vocalKey !== '') {
-        this.playVocalCount(this.nextNoteTime, vocalKey, barNumber === 1);
-      }
-      
-      if (this.onBeatVisual) {
-        this.onBeatVisual(beatInBar, 0, true, displayWord);
-      }
-    } 
-    else {
-      // JIKA INI ADALAH ANAK KETUKAN (1/8, TRIPLET, ATAU 1/16)
-      // Bunyikan suara pelan (ghost notes) tanpa suara vokal
-      this.playSoundKit(this.nextNoteTime, false, false);
-    }
-
-    // PERBAIKAN: Majukan waktu berdasarkan pecahan subdivision (Bukan ketukan penuh lagi)
-    const secondsPerBeat = 60.0 / this.bpm;
-    this.nextNoteTime += (secondsPerBeat / this.subdivision);
-    this.currentSubdivisionNote++;
-
-    // Jika pecahan sudah mencapai batas (misal 1/8 punya 2 pecahan), baru maju ke ketukan utama berikutnya
-    if (this.currentSubdivisionNote >= this.subdivision) {
-      this.currentSubdivisionNote = 0;
-      this.countInBeatIndex++;
-    }
-
-    // Jika seluruh hitungan (2 Bar) selesai, masuk ke lagu asli!
-    if (this.countInBeatIndex >= totalCountBeats) {
-      this.isCountingIn = false;
-      this.currentBeat = 0;
-      this.currentSubdivisionNote = 0;
-    }
+  private loopTimeout() {
+    if (this.timeoutId !== null) window.clearTimeout(this.timeoutId);
+    this.timeoutId = window.setTimeout(() => {
+      this.timeoutId = null;
+      this.schedule();
+      if (this.playing && !this.worker) this.loopTimeout();
+    }, TICK_MS);
   }
 
-private playVocalCount(time: number, vocalKey: string, isFirstBar: boolean) {
-    if (!this.audioContext || this.isMuted || !this.masterCompressor) return;
-    
-    if (this.vocalBuffers[vocalKey]) {
-      const source = this.audioContext.createBufferSource();
-      source.buffer = this.vocalBuffers[vocalKey];
-      
-      const boostGain = this.audioContext.createGain();
-      // VOLUME RATA 5.0 untuk rekaman vokal manusia
-      boostGain.gain.value = 5.0; 
-      
-      source.connect(boostGain).connect(this.masterCompressor);
-      source.start(time);
-    } else {
-      const osc = this.audioContext.createOscillator();
-      const gain = this.audioContext.createGain();
-      
-      // PERBAIKAN: Gunakan gelombang 'square' untuk semua bar agar volumenya RATA
-      osc.type = 'square'; 
-      
-      // Bedakan dari Pitchnya saja
-      if (vocalKey === 'intro') {
-        osc.frequency.setValueAtTime(900, time); // Nada tertinggi
-      } else if (isFirstBar) {
-        osc.frequency.setValueAtTime(600, time); // Nada sedang
-      } else {
-        osc.frequency.setValueAtTime(500, time); // Nada rendah (Bar 2)
-      }
-      
-      // VOLUME RATA 5.0
-      gain.gain.setValueAtTime(5.0, time);
-      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
-      
-      osc.connect(gain).connect(this.masterCompressor);
-      osc.start(time);
-      osc.stop(time + 0.1);
+  private schedule = () => {
+    const ctx = this.ctx;
+    if (!ctx || !this.playing) return;
+    const now = ctx.currentTime;
+    // If timers stalled (frozen tab), skip the missed notes instead of firing them all at once.
+    if (this.nextNoteTime < now - 0.2) this.nextNoteTime = now + 0.05;
+    const lookahead = document.hidden ? LOOKAHEAD_HIDDEN : LOOKAHEAD_VISIBLE;
+    while (this.nextNoteTime < now + lookahead) {
+      if (this.countingIn) this.scheduleCountInNote();
+      else this.scheduleRegularNote();
     }
+    // Forget nodes that have finished playing.
+    if (this.scheduled.length > 64) this.scheduled = this.scheduled.filter((s) => s.time > now - 1);
+  };
+
+  private advance() {
+    this.nextNoteTime += 60 / this.bpm / this.subdivision;
+    this.currentSub++;
   }
 
-  // --- LOGIKA METRONOME REGULER ---
-  private scheduleRegularBeat() {
-    const isMainBeat = this.currentSubdivisionNote === 0;
-    const isFirstBeatOfBar = isMainBeat && this.currentBeat === 0;
+  private scheduleRegularNote() {
+    const time = this.nextNoteTime;
+    const isMain = this.currentSub === 0;
+    const isFirst = isMain && this.currentBeat === 0;
+    const weak = isMain && !isFirst && this.beatUnit === 8 && !this.accents.has(this.currentBeat);
 
-    if (!this.isMuted) {
-      this.playSoundKit(this.nextNoteTime, isMainBeat, isFirstBeatOfBar);
-    }
+    if (!this.muted) this.playSoundKit(time, isMain, isFirst, weak ? WEAK_BEAT_GAIN : 1);
+    this.pushVisual({ time, beat: this.currentBeat, sub: this.currentSub, bar: this.currentBar, countIn: false, countText: null });
 
-    if (this.onBeatVisual) {
-      this.onBeatVisual(this.currentBeat + 1, this.currentSubdivisionNote, false);
-    }
-
-    const secondsPerBeat = 60.0 / this.bpm;
-    this.nextNoteTime += secondsPerBeat / this.subdivision;
-    this.currentSubdivisionNote++;
-
-    if (this.currentSubdivisionNote >= this.subdivision) {
-      this.currentSubdivisionNote = 0;
+    this.advance();
+    if (this.currentSub >= this.subdivision) {
+      this.currentSub = 0;
       this.currentBeat++;
       if (this.currentBeat >= this.beatsPerBar) {
         this.currentBeat = 0;
+        this.currentBar++;
       }
     }
   }
 
-// --- SINTESIS 5 INSTRUMEN TANPA LATENSI (3-TIER DYNAMICS: AKSEN 1, AKSEN 2, & GHOST NOTES) ---
-  private playSoundKit(time: number, isMain: boolean, isFirst: boolean) {
-    if (!this.audioContext || this.isMuted || !this.masterCompressor) return;
+  /** Two-bar count-in. Vocals and on-screen words only on main beats; subdivisions play ghost notes. */
+  private scheduleCountInNote() {
+    const time = this.nextNoteTime;
+    const beats = this.beatsPerBar;
+    const barNumber = Math.floor(this.countInBeatIndex / beats) + 1;
+    const beatInBar = (this.countInBeatIndex % beats) + 1;
 
-    // --- HIERARKI 3-TIER DYNAMICS ---
-    const isTier1 = isFirst;                  // Ketukan 1 (Paling Keras & Menonjol)
-    const isTier2 = isMain && !isFirst;       // Ketukan 2, 3, 4 (Menengah)
-    const isTier3 = !isMain;                  // Anak Ketukan/Subdivisi (Sangat Pelan/Ghost Notes)
+    if (this.currentSub === 0) {
+      const { vocalKey, word } = countInWord(beats, barNumber, beatInBar);
+      this.playSoundKit(time, true, beatInBar === 1, 1);
+      if (vocalKey && this.countInVoice) this.playVocalCount(time, vocalKey, barNumber === 1);
+      this.pushVisual({ time, beat: beatInBar - 1, sub: 0, bar: barNumber, countIn: true, countText: word });
+    } else {
+      this.playSoundKit(time, false, false, 1);
+    }
 
-    const ctx = this.audioContext;
+    this.advance();
+    if (this.currentSub >= this.subdivision) {
+      this.currentSub = 0;
+      this.countInBeatIndex++;
+    }
+    if (this.countInBeatIndex >= beats * 2) {
+      this.countingIn = false;
+      this.currentBeat = 0;
+      this.currentSub = 0;
+      this.currentBar = 1;
+    }
+  }
+
+  private track(node: AudioScheduledSourceNode, time: number) {
+    this.scheduled.push({ node, time });
+  }
+
+  private cancelScheduledAfter(time: number) {
+    const keep: typeof this.scheduled = [];
+    for (const s of this.scheduled) {
+      if (s.time > time) {
+        try {
+          s.node.stop();
+          s.node.disconnect();
+        } catch {
+          // already stopped
+        }
+      } else {
+        keep.push(s);
+      }
+    }
+    this.scheduled = keep;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Visual sync: events are queued with their audio time and delivered on the frame they are heard.
+
+  private pushVisual(event: TickEvent & { time: number }) {
+    if (document.hidden) return; // nobody is looking; avoids an unbounded queue in the background
+    this.visualQueue.push(event);
+    if (this.visualQueue.length > MAX_VISUAL_QUEUE) this.visualQueue.splice(0, this.visualQueue.length - MAX_VISUAL_QUEUE);
+  }
+
+  private startVisualLoop() {
+    cancelAnimationFrame(this.rafId);
+    const loop = () => {
+      this.drainVisuals();
+      if (this.playing) this.rafId = requestAnimationFrame(loop);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  private drainVisuals() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const heard = ctx.currentTime - (ctx.outputLatency || 0);
+    let latest: TickEvent | null = null;
+    while (this.visualQueue.length && this.visualQueue[0].time <= heard) {
+      const e = this.visualQueue.shift()!;
+      latest = { beat: e.beat, sub: e.sub, bar: e.bar, countIn: e.countIn, countText: e.countText };
+    }
+    if (latest) this.emit(latest);
+  }
+
+  private emit(event: TickEvent | null) {
+    this.listeners.forEach((l) => l(event));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sounds
+
+  private playVocalCount(time: number, vocalKey: string, isFirstBar: boolean) {
+    const ctx = this.ctx;
+    if (!ctx || this.muted || !this.compressor) return;
+
+    const buffer = this.vocalBuffers[vocalKey];
+    if (buffer) {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      const boost = ctx.createGain();
+      boost.gain.value = 5.0;
+      source.connect(boost).connect(this.compressor);
+      source.start(time);
+      this.track(source, time);
+      return;
+    }
+
+    // Fallback tone when the sample is missing.
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    
+    osc.type = "square";
+    osc.frequency.setValueAtTime(vocalKey === "intro" ? 900 : isFirstBar ? 600 : 500, time);
+    gain.gain.setValueAtTime(5.0, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
+    osc.connect(gain).connect(this.compressor);
+    osc.start(time);
+    osc.stop(time + 0.1);
+    this.track(osc, time);
+  }
+
+  /** 3-tier dynamics: tier 1 = downbeat, tier 2 = other beats, tier 3 = subdivisions (ghost notes). */
+  private playSoundKit(time: number, isMain: boolean, isFirst: boolean, level: number) {
+    const ctx = this.ctx;
+    if (!ctx || this.muted || !this.compressor) return;
+
+    const tier1 = isFirst;
+    const tier2 = isMain && !isFirst;
+
+    let out: AudioNode = this.compressor;
+    if (level !== 1) {
+      const scale = ctx.createGain();
+      scale.gain.value = level;
+      scale.connect(this.compressor);
+      out = scale;
+    }
+
+    const gain = ctx.createGain();
+
     switch (this.soundType) {
-      case 'woodblock':
-        osc.type = 'square';
-        const woodFilter = ctx.createBiquadFilter();
-        woodFilter.type = 'bandpass';
-        woodFilter.Q.value = 2.5; 
-        
-        if (isTier1) {
-          woodFilter.frequency.setValueAtTime(1500, time);
-          osc.frequency.setValueAtTime(1500, time);
-          gain.gain.setValueAtTime(6.0, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.04);
-        } else if (isTier2) {
-          woodFilter.frequency.setValueAtTime(1000, time);
-          osc.frequency.setValueAtTime(1000, time);
-          gain.gain.setValueAtTime(3.5, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.03);
-        } else { // Tier 3
-          woodFilter.frequency.setValueAtTime(700, time);
-          osc.frequency.setValueAtTime(700, time);
-          gain.gain.setValueAtTime(1.2, time); // Volume ghost note
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.015); // Sangat pendek (Tck)
-        }
-        
-        osc.connect(woodFilter).connect(gain).connect(this.masterCompressor);
+      case "woodblock": {
+        const osc = ctx.createOscillator();
+        osc.type = "square";
+        const filter = ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.Q.value = 2.5;
+        const [freq, peak, decay] = tier1 ? [1500, 6.0, 0.04] : tier2 ? [1000, 3.5, 0.03] : [700, 1.2, 0.015];
+        filter.frequency.setValueAtTime(freq, time);
+        osc.frequency.setValueAtTime(freq, time);
+        gain.gain.setValueAtTime(peak, time);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
+        osc.connect(filter).connect(gain).connect(out);
         osc.start(time);
         osc.stop(time + 0.05);
+        this.track(osc, time);
         break;
+      }
 
-      case 'hihat':
-        if (this.noiseBuffer) {
-          const noise = ctx.createBufferSource();
-          noise.buffer = this.noiseBuffer;
-          const filter = ctx.createBiquadFilter();
-          filter.type = 'highpass';
-          
-          if (isTier1) {
-            filter.frequency.setValueAtTime(5000, time);
-            gain.gain.setValueAtTime(5.0, time);
-            gain.gain.exponentialRampToValueAtTime(0.001, time + 0.25);
-          } else if (isTier2) {
-            filter.frequency.setValueAtTime(7000, time);
-            gain.gain.setValueAtTime(2.5, time);
-            gain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
-          } else {
-            filter.frequency.setValueAtTime(9000, time); // Lebih tipis/kering
-            gain.gain.setValueAtTime(0.8, time); // Volume ditekan
-            gain.gain.exponentialRampToValueAtTime(0.001, time + 0.04); // Durasi sangat rapat
-          }
-          
-          noise.connect(filter).connect(gain).connect(this.masterCompressor);
-          noise.start(time);
-          noise.stop(time + 0.3);
-        }
+      case "hihat": {
+        if (!this.noiseBuffer) return;
+        const noise = ctx.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = "highpass";
+        const [freq, peak, decay] = tier1 ? [5000, 5.0, 0.25] : tier2 ? [7000, 2.5, 0.1] : [9000, 0.8, 0.04];
+        filter.frequency.setValueAtTime(freq, time);
+        gain.gain.setValueAtTime(peak, time);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
+        noise.connect(filter).connect(gain).connect(out);
+        noise.start(time);
+        noise.stop(time + 0.3);
+        this.track(noise, time);
         break;
+      }
 
-      case 'shaker':
-        if (this.noiseBuffer) {
-          const noise = ctx.createBufferSource();
-          noise.buffer = this.noiseBuffer;
-          const filter = ctx.createBiquadFilter();
-          filter.type = 'bandpass';
-          
-          if (isTier1) {
-            filter.frequency.setValueAtTime(3000, time);
-            gain.gain.setValueAtTime(0.01, time);
-            gain.gain.linearRampToValueAtTime(5.0, time + 0.02); // Attack sedikit lambat
-            gain.gain.exponentialRampToValueAtTime(0.001, time + 0.2);
-          } else if (isTier2) {
-            filter.frequency.setValueAtTime(4000, time);
-            gain.gain.setValueAtTime(0.01, time);
-            gain.gain.linearRampToValueAtTime(2.5, time + 0.015);
-            gain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
-          } else {
-            filter.frequency.setValueAtTime(5000, time);
-            gain.gain.setValueAtTime(0.01, time);
-            gain.gain.linearRampToValueAtTime(1.0, time + 0.01); // Cepat (Ch-ch)
-            gain.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
-          }
-          
-          noise.connect(filter).connect(gain).connect(this.masterCompressor);
-          noise.start(time);
-          noise.stop(time + 0.25);
-        }
+      case "shaker": {
+        if (!this.noiseBuffer) return;
+        const noise = ctx.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        const [freq, peak, attack, decay] = tier1
+          ? [3000, 5.0, 0.02, 0.2]
+          : tier2
+            ? [4000, 2.5, 0.015, 0.1]
+            : [5000, 1.0, 0.01, 0.05];
+        filter.frequency.setValueAtTime(freq, time);
+        gain.gain.setValueAtTime(0.01, time);
+        gain.gain.linearRampToValueAtTime(peak, time + attack);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
+        noise.connect(filter).connect(gain).connect(out);
+        noise.start(time);
+        noise.stop(time + 0.25);
+        this.track(noise, time);
         break;
+      }
 
-      case 'techno':
-        if (isTier1) {
-          osc.type = 'square';
+      case "techno": {
+        const osc = ctx.createOscillator();
+        if (tier1) {
+          osc.type = "square";
           osc.frequency.setValueAtTime(800, time);
           gain.gain.setValueAtTime(5.0, time);
           gain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
-        } else if (isTier2) {
-          osc.type = 'triangle';
+        } else if (tier2) {
+          osc.type = "triangle";
           osc.frequency.setValueAtTime(300, time);
           gain.gain.setValueAtTime(2.5, time);
           gain.gain.exponentialRampToValueAtTime(0.001, time + 0.08);
         } else {
-          osc.type = 'triangle';
-          osc.frequency.setValueAtTime(150, time); // Sub/Low-mid untuk ghost note
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(150, time);
           gain.gain.setValueAtTime(1.0, time);
           gain.gain.exponentialRampToValueAtTime(0.001, time + 0.04);
         }
-        
-        osc.connect(gain).connect(this.masterCompressor);
+        osc.connect(gain).connect(out);
         osc.start(time);
         osc.stop(time + 0.15);
+        this.track(osc, time);
         break;
+      }
 
-      default: // 'digital'
-        osc.type = 'sine';
-        if (isTier1) {
-          osc.frequency.setValueAtTime(2000, time);
-          gain.gain.setValueAtTime(5.0, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.08);
-        } else if (isTier2) {
-          osc.frequency.setValueAtTime(1000, time);
-          gain.gain.setValueAtTime(2.5, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.06);
-        } else {
-          osc.frequency.setValueAtTime(600, time); // Pitch lebih rendah
-          gain.gain.setValueAtTime(1.0, time); // Volume pelan
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.03); // Durasi pendek (Beep)
-        }
-        
-        osc.connect(gain).connect(this.masterCompressor);
+      default: {
+        // digital
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        const [freq, peak, decay] = tier1 ? [2000, 5.0, 0.08] : tier2 ? [1000, 2.5, 0.06] : [600, 1.0, 0.03];
+        osc.frequency.setValueAtTime(freq, time);
+        gain.gain.setValueAtTime(peak, time);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
+        osc.connect(gain).connect(out);
         osc.start(time);
         osc.stop(time + 0.1);
+        this.track(osc, time);
         break;
+      }
     }
   }
 }

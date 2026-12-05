@@ -8,6 +8,11 @@ const ALLOWED_EMAILS = [
   "welvinyss@gmail.com",
 ];
 
+/** Checked at sign-in and again on every server action, so removing an email takes effect immediately. */
+export function isAllowedEmail(email: string | null | undefined): boolean {
+  return !!email && ALLOWED_EMAILS.includes(email.toLowerCase());
+}
+
 export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prisma),
   providers: [
@@ -21,10 +26,12 @@ export const authOptions: NextAuthOptions = {
   },
   callbacks: {
     async signIn({ user }) {
-      if (user.email && ALLOWED_EMAILS.includes(user.email)) {
-        return true;
-      }
-      return false;
+      return isAllowedEmail(user.email);
+    },
+    // Expose the database user id (JWT "sub") so server actions don't have to look users up by email.
+    async session({ session, token }) {
+      if (session.user && token.sub) session.user.id = token.sub;
+      return session;
     },
   },
   pages: {

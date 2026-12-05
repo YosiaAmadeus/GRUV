@@ -1,128 +1,208 @@
 "use server";
 
-import { prisma } from "@/lib/prisma";
+// Server actions are public POST endpoints: every argument is validated and every
+// query is scoped to the signed-in user, so one user can never touch another's data.
+
 import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
-import { revalidatePath } from "next/cache";
+import { authOptions, isAllowedEmail } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { LIMITS, parseId, parseSetlistName, parseTrackInput, parseTrackSettings } from "@/lib/validation";
+import type { ActionResult, SetlistWithTracks } from "@/lib/types";
 
-export async function getMySetlists() {
+const NOT_SIGNED_IN = "Please sign in first.";
+const NOT_FOUND = "That item no longer exists, or you don't have access to it.";
+
+class UserError extends Error {}
+
+const ok = <T>(data: T): ActionResult<T> => ({ ok: true, data });
+const fail = (error: string): ActionResult<never> => ({ ok: false, error });
+
+async function currentUserId(): Promise<string | null> {
   const session = await getServerSession(authOptions);
-  if (!session?.user?.email) return [];
-
-  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
-  if (!user) return [];
-
-  return await prisma.setlist.findMany({
-    where: { userId: user.id },
-    include: { tracks: { orderBy: { order: "asc" } } },
-    orderBy: { createdAt: "desc" },
-  });
+  const email = session?.user?.email;
+  if (!isAllowedEmail(email)) return null;
+  if (session?.user?.id) return session.user.id;
+  if (!email) return null;
+  const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+  return user?.id ?? null;
 }
 
-export async function createSetlist(name: string, description?: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) throw new Error("Belum login!");
-
-  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
-  if (!user) throw new Error("User tidak ditemukan");
-
-  const count = await prisma.setlist.count({ where: { userId: user.id } });
-  if (count >= 5) {
-    throw new Error("Batas maksimal 5 setlist telah tercapai.");
+async function run<T>(fn: (userId: string) => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
+  try {
+    const userId = await currentUserId();
+    if (!userId) return fail(NOT_SIGNED_IN);
+    return await fn(userId);
+  } catch (error) {
+    if (error instanceof UserError) return fail(error.message);
+    console.error("[setlist action]", error);
+    return fail("Something went wrong. Please try again.");
   }
-
-  await prisma.setlist.create({
-    data: { name, description, userId: user.id },
-  });
-
-  revalidatePath("/");
 }
 
-export async function deleteSetlist(id: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) throw new Error("Belum login!");
+const tracksOrdered = { orderBy: [{ order: "asc" as const }, { createdAt: "asc" as const }] };
 
-  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
-  if (!user) throw new Error("User tidak ditemukan");
-
-  await prisma.setlist.delete({
-    where: { id: id, userId: user.id },
-  });
-
-  revalidatePath("/");
+export async function getMySetlists(): Promise<ActionResult<SetlistWithTracks[]>> {
+  return run(async (userId) =>
+    ok(
+      await prisma.setlist.findMany({
+        where: { userId },
+        include: { tracks: tracksOrdered },
+        orderBy: { createdAt: "desc" },
+      }),
+    ),
+  );
 }
 
-// FUNGSI BARU: Tambah lagu beserta setting metronom-nya
-export async function addTrack(setlistId: string, title: string, bpm: number, timeSignature: number = 4, subdivision: number = 1, countIn: boolean = false) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) throw new Error("Belum login!");
-
-  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
-  if (!user) throw new Error("User tidak ditemukan");
-
-  const setlist = await prisma.setlist.findFirst({
-    where: { id: setlistId, userId: user.id },
-    include: { tracks: true }
+export async function createSetlist(name: unknown): Promise<ActionResult<{ id: string }>> {
+  const parsed = parseSetlistName(name);
+  if (!parsed.ok) return fail(parsed.error);
+  return run(async (userId) => {
+    const created = await prisma.$transaction(async (tx) => {
+      const count = await tx.setlist.count({ where: { userId } });
+      if (count >= LIMITS.setlists) throw new UserError(`You can have up to ${LIMITS.setlists} setlists.`);
+      return tx.setlist.create({ data: { name: parsed.value, userId }, select: { id: true } });
+    });
+    return ok(created);
   });
-  
-  if (!setlist) throw new Error("Setlist tidak ditemukan");
-  if (setlist.tracks.length >= 15) throw new Error("Batas maksimal 15 lagu tercapai");
-
-  const lastTrack = setlist.tracks[setlist.tracks.length - 1];
-  const newOrder = lastTrack ? lastTrack.order + 1 : 0;
-
-  await prisma.track.create({
-    data: { title, bpm, timeSignature, subdivision, order: newOrder, setlistId, countIn }
-  });
-
-  revalidatePath("/");
 }
 
-// FUNGSI BARU: Update BPM, Time Signature, & Subdivisi
-export async function updateTrackSettings(trackId: string, bpm: number, timeSignature: number, subdivision: number, countIn: boolean = false) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) throw new Error("Belum login!");
-
-  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
-  if (!user) throw new Error("User tidak ditemukan");
-
-  await prisma.track.update({
-    where: { id: trackId },
-    data: { bpm, timeSignature, subdivision, countIn }
+export async function renameSetlist(id: unknown, name: unknown): Promise<ActionResult> {
+  const pid = parseId(id);
+  const pname = parseSetlistName(name);
+  if (!pid.ok) return fail(pid.error);
+  if (!pname.ok) return fail(pname.error);
+  return run(async (userId) => {
+    const { count } = await prisma.setlist.updateMany({ where: { id: pid.value, userId }, data: { name: pname.value } });
+    return count ? ok(null) : fail(NOT_FOUND);
   });
-
-  revalidatePath("/");
 }
 
-export async function deleteTrack(trackId: string, setlistId: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) throw new Error("Belum login!");
-
-  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
-  if (!user) throw new Error("User tidak ditemukan");
-
-  const setlist = await prisma.setlist.findFirst({
-    where: { id: setlistId, userId: user.id }
+export async function duplicateSetlist(id: unknown): Promise<ActionResult<{ id: string }>> {
+  const pid = parseId(id);
+  if (!pid.ok) return fail(pid.error);
+  return run(async (userId) => {
+    const created = await prisma.$transaction(async (tx) => {
+      const source = await tx.setlist.findFirst({ where: { id: pid.value, userId }, include: { tracks: tracksOrdered } });
+      if (!source) throw new UserError(NOT_FOUND);
+      const count = await tx.setlist.count({ where: { userId } });
+      if (count >= LIMITS.setlists) throw new UserError(`You can have up to ${LIMITS.setlists} setlists.`);
+      const name = `${source.name} (Copy)`.slice(0, LIMITS.setlistNameMax);
+      return tx.setlist.create({
+        data: {
+          name,
+          description: source.description,
+          userId,
+          tracks: {
+            create: source.tracks.map((t, i) => ({
+              title: t.title,
+              artist: t.artist,
+              bpm: t.bpm,
+              timeSignature: t.timeSignature,
+              beatUnit: t.beatUnit,
+              subdivision: t.subdivision,
+              countIn: t.countIn,
+              durationSec: t.durationSec,
+              notes: t.notes,
+              order: i,
+            })),
+          },
+        },
+        select: { id: true },
+      });
+    });
+    return ok(created);
   });
-  if (!setlist) throw new Error("Akses ditolak");
-
-  await prisma.track.delete({ where: { id: trackId } });
-
-  revalidatePath("/");
 }
 
-// FUNGSI BARU: Update Judul Lagu
-export async function updateTrackTitle(trackId: string, title: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) throw new Error("Belum login!");
-
-  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
-  if (!user) throw new Error("User tidak ditemukan");
-
-  await prisma.track.update({
-    where: { id: trackId },
-    data: { title }
+export async function deleteSetlist(id: unknown): Promise<ActionResult> {
+  const pid = parseId(id);
+  if (!pid.ok) return fail(pid.error);
+  return run(async (userId) => {
+    const { count } = await prisma.setlist.deleteMany({ where: { id: pid.value, userId } });
+    return count ? ok(null) : fail(NOT_FOUND);
   });
+}
 
-  revalidatePath("/");
+export async function addTrack(setlistId: unknown, input: unknown): Promise<ActionResult<{ id: string }>> {
+  const pid = parseId(setlistId);
+  const parsed = parseTrackInput(input);
+  if (!pid.ok) return fail(pid.error);
+  if (!parsed.ok) return fail(parsed.error);
+  return run(async (userId) => {
+    const created = await prisma.$transaction(async (tx) => {
+      const setlist = await tx.setlist.findFirst({ where: { id: pid.value, userId }, select: { id: true } });
+      if (!setlist) throw new UserError(NOT_FOUND);
+      const count = await tx.track.count({ where: { setlistId: setlist.id } });
+      if (count >= LIMITS.tracksPerSetlist) {
+        throw new UserError(`A setlist can hold up to ${LIMITS.tracksPerSetlist} songs.`);
+      }
+      const last = await tx.track.aggregate({ where: { setlistId: setlist.id }, _max: { order: true } });
+      return tx.track.create({
+        data: { ...parsed.value, setlistId: setlist.id, order: (last._max.order ?? -1) + 1 },
+        select: { id: true },
+      });
+    });
+    return ok(created);
+  });
+}
+
+export async function updateTrack(trackId: unknown, input: unknown): Promise<ActionResult> {
+  const pid = parseId(trackId);
+  const parsed = parseTrackInput(input);
+  if (!pid.ok) return fail(pid.error);
+  if (!parsed.ok) return fail(parsed.error);
+  return run(async (userId) => {
+    const { count } = await prisma.track.updateMany({
+      where: { id: pid.value, setlist: { userId } },
+      data: parsed.value,
+    });
+    return count ? ok(null) : fail(NOT_FOUND);
+  });
+}
+
+/** Save tempo/meter/subdivision/count-in changes made on the Play page. */
+export async function updateTrackSettings(trackId: unknown, settings: unknown): Promise<ActionResult> {
+  const pid = parseId(trackId);
+  const parsed = parseTrackSettings(settings);
+  if (!pid.ok) return fail(pid.error);
+  if (!parsed.ok) return fail(parsed.error);
+  return run(async (userId) => {
+    const { count } = await prisma.track.updateMany({
+      where: { id: pid.value, setlist: { userId } },
+      data: parsed.value,
+    });
+    return count ? ok(null) : fail(NOT_FOUND);
+  });
+}
+
+export async function deleteTrack(trackId: unknown): Promise<ActionResult> {
+  const pid = parseId(trackId);
+  if (!pid.ok) return fail(pid.error);
+  return run(async (userId) => {
+    const { count } = await prisma.track.deleteMany({ where: { id: pid.value, setlist: { userId } } });
+    return count ? ok(null) : fail(NOT_FOUND);
+  });
+}
+
+/** Move a song one position up (-1) or down (+1) and renumber the setlist 0..n-1. */
+export async function moveTrack(trackId: unknown, direction: unknown): Promise<ActionResult> {
+  const pid = parseId(trackId);
+  if (!pid.ok) return fail(pid.error);
+  if (direction !== -1 && direction !== 1) return fail("Invalid direction.");
+  return run(async (userId) => {
+    await prisma.$transaction(async (tx) => {
+      const track = await tx.track.findFirst({ where: { id: pid.value, setlist: { userId } }, select: { setlistId: true } });
+      if (!track) throw new UserError(NOT_FOUND);
+      const siblings = await tx.track.findMany({ where: { setlistId: track.setlistId }, ...tracksOrdered, select: { id: true } });
+      const from = siblings.findIndex((t) => t.id === pid.value);
+      const to = from + direction;
+      if (to < 0 || to >= siblings.length) return;
+      const ids = siblings.map((t) => t.id);
+      [ids[from], ids[to]] = [ids[to], ids[from]];
+      for (let i = 0; i < ids.length; i++) {
+        await tx.track.update({ where: { id: ids[i] }, data: { order: i } });
+      }
+    });
+    return ok(null);
+  });
 }

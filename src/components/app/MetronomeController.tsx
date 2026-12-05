@@ -1,0 +1,161 @@
+"use client";
+
+import { useEffect } from "react";
+import { useSession } from "next-auth/react";
+import { getEngine } from "@/lib/audio/engine";
+import { useLibrary } from "@/lib/store/library";
+import { usePlayer } from "@/lib/store/player";
+import { useSettings } from "@/lib/store/settings";
+import { toast } from "@/lib/store/toast";
+import { useUi } from "@/lib/store/ui";
+
+/**
+ * Renders nothing. Lives in the root layout so the audio engine, keyboard shortcuts,
+ * wake lock and data loading keep working across page navigation.
+ */
+export function MetronomeController() {
+  const { status } = useSession();
+  const playing = usePlayer((s) => s.playing);
+  const stage = useUi((s) => s.stage);
+  const wakeLock = useSettings((s) => s.wakeLock);
+  const libraryStatus = useLibrary((s) => s.status);
+  const setlists = useLibrary((s) => s.setlists);
+
+  // Restore saved settings/player state, then push everything into the engine.
+  useEffect(() => {
+    void Promise.resolve(useSettings.persist.rehydrate()).then(() => {
+      void Promise.resolve(usePlayer.persist.rehydrate()).then(() => {
+        const settings = useSettings.getState();
+        const player = usePlayer.getState();
+        if (!player.activeSetlistId) {
+          // Fresh start in free tempo: use the user's defaults.
+          player.setBpm(player.bpm === 120 ? settings.defaultBpm : player.bpm);
+        }
+        getEngine().setCountInVoice(settings.countInVoice);
+        player.syncEngine();
+      });
+    });
+  }, []);
+
+  useEffect(() => getEngine().subscribe((position) => usePlayer.setState({ position })), []);
+
+  useEffect(() => {
+    const unsubscribe = useSettings.subscribe((s) => getEngine().setCountInVoice(s.countInVoice));
+    return unsubscribe;
+  }, []);
+
+  // NextAuth redirects failed sign-ins to /?error=...; say what happened, then clean the URL.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get("error");
+    if (!code) return;
+    toast.error(
+      code === "AccessDenied"
+        ? "This Google account isn't on the invite list for GRUV."
+        : "Sign-in didn't work. Please try again.",
+    );
+    url.searchParams.delete("error");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }, []);
+
+  // Build the audio graph now (suspended) so count-in voices are loaded by the time of the first tap.
+  useEffect(() => getEngine().prepare(), []);
+
+  // Browsers only allow audio after a user gesture.
+  useEffect(() => {
+    const unlock = () => {
+      getEngine().unlock();
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+
+  // Load setlists when signed in; clear everything private when signed out.
+  useEffect(() => {
+    if (status === "authenticated") {
+      void useLibrary.getState().load();
+    } else if (status === "unauthenticated") {
+      useLibrary.getState().clear();
+      if (usePlayer.getState().activeSetlistId) usePlayer.getState().exitSetlist();
+    }
+  }, [status]);
+
+  // Keep the player pointing at things that still exist (after deletes or reloads).
+  useEffect(() => {
+    if (libraryStatus === "ready") usePlayer.getState().reconcile(setlists);
+  }, [libraryStatus, setlists]);
+
+  // Recover from an OS audio interruption when the app comes back to the foreground.
+  useEffect(() => {
+    const onVisible = () => {
+      if (!document.hidden) getEngine().resume();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
+  // Keep the screen on while playing or on stage.
+  useEffect(() => {
+    if (!wakeLock || !(playing || stage) || !("wakeLock" in navigator)) return;
+    let sentinel: WakeLockSentinel | null = null;
+    let cancelled = false;
+    const acquire = async () => {
+      try {
+        const s = await navigator.wakeLock.request("screen");
+        if (cancelled) void s.release().catch(() => {});
+        else sentinel = s;
+      } catch {
+        // denied or unsupported
+      }
+    };
+    void acquire();
+    // The browser releases the lock when the tab is hidden; take it again on return.
+    const reacquire = () => {
+      if (!document.hidden && (!sentinel || sentinel.released)) void acquire();
+    };
+    document.addEventListener("visibilitychange", reacquire);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", reacquire);
+      void sentinel?.release().catch(() => {});
+    };
+  }, [wakeLock, playing, stage]);
+
+  // Keyboard shortcuts: Space play/stop, M mute, Esc stop (or leave stage).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el) {
+        const tag = el.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable) return;
+        if (el.closest("dialog[open]")) return;
+        // Space on a focused button/link must activate it, not toggle the metronome.
+        if (e.code === "Space" && (tag === "BUTTON" || tag === "A" || el.getAttribute("role") === "switch")) return;
+      }
+      const player = usePlayer.getState();
+      if (e.code === "Space") {
+        e.preventDefault();
+        player.togglePlay();
+      } else if (e.key === "m" || e.key === "M") {
+        player.toggleMute();
+      } else if (e.key === "Escape") {
+        if (player.playing) player.stop();
+        else if (useUi.getState().stage) useUi.getState().setStage(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Stop the engine if the whole app unmounts (e.g. hot reload).
+  useEffect(() => () => getEngine().stop(), []);
+
+  return null;
+}
