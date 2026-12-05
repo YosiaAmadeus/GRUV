@@ -12,7 +12,7 @@ const withPWA = withPWAInit({
   // Pages reached by in-app navigation are cached too, so every route opens offline.
   cacheOnFrontEndNav: true,
   // Design sources and starter-template leftovers don't need to be downloaded by the service worker.
-  publicExcludes: ["!noprecache/**/*", "!logo/gruv-*master*", "!logo/*-v1.png", "!*.svg"],
+  publicExcludes: ["!noprecache/**/*", "!logo/gruv-*master*", "!logo/*-v1.png", "!*.svg", "!splash/**/*"],
   extendDefaultRuntimeCaching: true,
   workboxOptions: {
     runtimeCaching: [

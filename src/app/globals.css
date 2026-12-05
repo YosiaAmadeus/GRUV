@@ -329,3 +329,8 @@ dialog.gruv-dialog[open] {
     align-self: center;
   }
 }
+
+/* Refreshing while on Stage: keep the normal pages hidden until Stage itself is back (see layout.tsx and ui.ts). */
+html[data-stage-restore] .app-shell {
+  display: none;
+}

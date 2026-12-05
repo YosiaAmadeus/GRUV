@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { signIn } from "next-auth/react";
-import { AudioLines, Library, ListMusic, LogIn, Play, Settings, Sparkles, Square, Volume2, VolumeX, type LucideIcon } from "lucide-react";
+import { Library, ListMusic, LogIn, Play, Settings, Sparkles, Square, Volume2, VolumeX, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { usePlayer } from "@/lib/store/player";
 import { useUi } from "@/lib/store/ui";
@@ -25,14 +25,11 @@ function isActive(pathname: string, href: string) {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 }
 
-function Logo({ compact = false }: { compact?: boolean }) {
+/** The full GRUV logo (a small local file with a transparent background, so it also shows offline). */
+function Logo() {
   return (
-    <div className="flex items-center gap-2">
-      <div className="grid size-8 place-items-center rounded-lg bg-primary text-primary-foreground">
-        <AudioLines className="size-4" strokeWidth={2.5} />
-      </div>
-      {!compact && <span className="font-display text-lg font-bold tracking-[0.18em]">GRUV</span>}
-    </div>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src="/logo/gruv-wordmark.png" alt="GRUV" width={720} height={201} className="h-7 w-auto shrink-0" />
   );
 }
 
@@ -55,9 +52,11 @@ function Rail({ pathname }: { pathname: string }) {
       <Link
         href="/"
         aria-label="GRUV"
-        className="mb-1 grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground [@media(max-height:340px)]:hidden"
+        className="mb-1 shrink-0 [@media(max-height:340px)]:hidden"
       >
-        <AudioLines className="size-4" strokeWidth={2.5} />
+        {/* The rail is too narrow for the full logo, so it shows the G. mark. */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/logo/gruv-mark.png" alt="" width={256} height={256} className="size-8" />
       </Link>
       <nav aria-label="Main" className="flex flex-col items-center gap-1">
         {NAV.map(({ href, label, icon: Icon }) => {
@@ -117,7 +116,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* The page tree stays mounted behind the stage so no state is lost; it is just hidden and inert. */}
       <div className={cn("app-shell min-h-dvh", stage && "hidden")} inert={stage}>
         <aside className="app-sidebar fixed inset-y-0 left-0 z-30 w-60 flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar p-4">
-          <div className="px-2 py-2">
+          <div className="flex flex-col items-center px-2 py-2 text-center">
             <Logo />
             <p className="mt-2 text-xs text-muted-foreground">Lock the tempo, find your Gruv.</p>
           </div>

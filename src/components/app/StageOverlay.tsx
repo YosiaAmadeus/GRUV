@@ -109,6 +109,9 @@ export function StageOverlay() {
   const highContrast = useSettings((s) => s.stageHighContrast);
   const showNext = useSettings((s) => s.stageShowNext);
   const holdToExit = useSettings((s) => s.stageHoldToExit);
+
+  // Stage is on screen, so the pages hidden during a refresh restore can come back (hidden behind it).
+  useEffect(() => document.documentElement.removeAttribute("data-stage-restore"), []);
   const { setlist, track, index, next, prev } = useCurrentTrack();
 
   const counting = playing && position?.countIn;

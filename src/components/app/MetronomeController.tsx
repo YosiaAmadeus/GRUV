@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect } from "react";
-import { useSession } from "next-auth/react";
 import { getEngine } from "@/lib/audio/engine";
 import { useInstall, type BeforeInstallPromptEvent } from "@/lib/store/install";
 import { useLibrary } from "@/lib/store/library";
@@ -9,13 +8,14 @@ import { usePlayer } from "@/lib/store/player";
 import { useSettings } from "@/lib/store/settings";
 import { toast } from "@/lib/store/toast";
 import { useUi } from "@/lib/store/ui";
+import { useAuthStatus } from "@/lib/useAuthStatus";
 
 /**
  * Renders nothing. Lives in the root layout so the audio engine, keyboard shortcuts,
  * wake lock and data loading keep working across page navigation.
  */
 export function MetronomeController() {
-  const { status } = useSession();
+  const { status } = useAuthStatus();
   const playing = usePlayer((s) => s.playing);
   const stage = useUi((s) => s.stage);
   const wakeLock = useSettings((s) => s.wakeLock);
@@ -24,6 +24,7 @@ export function MetronomeController() {
 
   // Restore saved settings/player state, then push everything into the engine.
   useEffect(() => {
+    useUi.getState().restoreStage(); // a refresh while on stage returns to stage (stopped: sound needs a tap)
     void Promise.resolve(useSettings.persist.rehydrate()).then(() => {
       void Promise.resolve(usePlayer.persist.rehydrate()).then(() => {
         const settings = useSettings.getState();

@@ -126,7 +126,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
       const byId = new Map(setlist.tracks.map((t) => [t.id, t]));
       const tracks = orderedIds.map((id, order) => ({ ...byId.get(id)!, order })).filter((t) => t.id);
       if (tracks.length !== setlist.tracks.length) return false;
-      set({ setlists: get().setlists.map((s) => (s.id === setlistId ? { ...s, tracks } : s)) });
+      const before = get().setlists;
+      set({ setlists: before.map((s) => (s.id === setlistId ? { ...s, tracks } : s)) });
       writeCache(get().setlists);
       try {
         const res = await actions.reorderTracks(setlistId, orderedIds);
@@ -135,7 +136,10 @@ export const useLibrary = create<LibraryState>((set, get) => {
       } catch {
         toast.error("Couldn't save the new order. Check your connection and try again.");
       }
-      await get().load(); // put the real order back
+      // Put the real order back: first from what we had (a failed load can fall back to the offline copy, which must not keep the unsaved order), then from the server.
+      set({ setlists: before });
+      writeCache(before);
+      await get().load();
       return false;
     },
   };
