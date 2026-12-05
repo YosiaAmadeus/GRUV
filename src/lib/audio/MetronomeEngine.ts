@@ -1,11 +1,13 @@
-import { accentBeats, type SoundKit } from "../music";
+import { beatClickOffsets, meterInfo, type MeterInfo, type SoundKit } from "../music";
 
 /** What the UI shows for one scheduled note, delivered when the note is actually heard. */
 export interface TickEvent {
-  /** 0-based beat inside the bar. */
+  /** 0-based main beat inside the bar (6/8 has two, 4/4 has four). */
   beat: number;
-  /** 0-based subdivision inside the beat (0 = the beat itself). */
+  /** 0-based click inside the beat (0 = the beat itself). */
   sub: number;
+  /** Eighth-note position inside the bar (used to light the bars of /8 meters). */
+  slot: number;
   /** 1-based bar number. During the count-in this is the count-in bar (1 or 2). */
   bar: number;
   countIn: boolean;
@@ -19,7 +21,6 @@ const TICK_MS = 25;
 const LOOKAHEAD_VISIBLE = 0.1; // seconds of audio scheduled ahead while the page is visible
 const LOOKAHEAD_HIDDEN = 1.5; // background timers can be throttled to ~1s, so schedule further ahead
 const MAX_VISUAL_QUEUE = 256;
-const WEAK_BEAT_GAIN = 0.55; // non-accented beats in x/8 meters
 
 const TICKER_SOURCE =
   "var id=null;onmessage=function(e){if(e.data==='start'){if(id===null)id=setInterval(function(){postMessage(0)}," +
@@ -67,15 +68,9 @@ function countInWord(beats: number, bar: number, beatInBar: number): { vocalKey:
       6: { 4: "2" },
       7: { 5: "2" },
       8: { 3: "2", 5: "3", 7: "4" },
-      12: { 7: "2" },
     };
     const key = marks[beats]?.[beatInBar];
     return key ? { vocalKey: key, word: key } : { vocalKey: "", word: "•" };
-  }
-  if (beats === 12) {
-    // 12/8: count the four dotted-quarter pulses instead of twelve eighths.
-    const pulse = [1, 4, 7, 10].indexOf(beatInBar);
-    return pulse >= 0 ? { vocalKey: String(pulse + 1), word: String(pulse + 1) } : { vocalKey: "", word: "•" };
   }
   return { vocalKey: String(beatInBar), word: String(beatInBar) };
 }
@@ -89,9 +84,9 @@ export class MetronomeEngine {
 
   // Settings
   private bpm = 120;
-  private beatsPerBar = 4;
-  private beatUnit = 4;
-  private accents = accentBeats(4, 4);
+  private sigBeats = 4;
+  private sigUnit = 4;
+  private meter: MeterInfo = meterInfo(4, 4);
   private subdivision = 1;
   private soundType: SoundKit = "digital";
   private countInEnabled = false;
@@ -161,16 +156,27 @@ export class MetronomeEngine {
   }
 
   setTimeSignature(beats: number, unit: number) {
-    if (!Number.isInteger(beats) || beats < 1 || beats > 16) return;
-    this.beatsPerBar = beats;
-    this.beatUnit = unit;
-    this.accents = accentBeats(beats, unit);
-    // Changing meter mid-song: never leave the beat counter past the end of the new bar.
-    if (this.currentBeat >= beats) this.currentBeat = 0;
+    if (!Number.isInteger(beats) || beats < 1 || beats > 16 || (unit !== 4 && unit !== 8)) return;
+    this.sigBeats = beats;
+    this.sigUnit = unit;
+    this.rebuildMeter();
   }
 
+  /** 1 = the count itself, 2/3/4 = split in two/three/four, 5 = swing (triplet skip). */
   setSubdivision(sub: number) {
-    if (Number.isInteger(sub) && sub >= 1 && sub <= 8) this.subdivision = sub;
+    if (Number.isInteger(sub) && sub >= 1 && sub <= 5) {
+      this.subdivision = sub;
+      this.rebuildMeter();
+    }
+  }
+
+  private rebuildMeter() {
+    this.meter = meterInfo(this.sigBeats, this.sigUnit);
+    // Changing meter mid-song: never leave the beat counter past the end of the new bar.
+    if (this.currentBeat >= this.meter.beatLengths.length) {
+      this.currentBeat = 0;
+      this.currentSub = 0;
+    }
   }
 
   setSoundType(type: SoundKit) {
@@ -409,52 +415,85 @@ export class MetronomeEngine {
     if (this.scheduled.length > 64) this.scheduled = this.scheduled.filter((s) => s.time > now - 1);
   };
 
-  private advance() {
-    this.nextNoteTime += 60 / this.bpm / this.subdivision;
-    this.currentSub++;
+  /** Seconds per eighth note, derived from the BPM and what one BPM beat is in this meter. */
+  private secondsPerEighth() {
+    return 60 / this.bpm / this.meter.eighthsPerBpmBeat;
+  }
+
+  private clickOffsets(beat: number): number[] {
+    return beatClickOffsets(this.subdivision, this.meter.beatLengths[beat] ?? 2);
+  }
+
+  /**
+   * Move to the click after the current one. Returns true when that wraps into a new bar.
+   * Inside a beat the gap is the distance between click offsets; after the last click it runs to the next beat.
+   */
+  private stepForward(): boolean {
+    const spe = this.secondsPerEighth();
+    const beat = this.currentBeat;
+    const offsets = this.clickOffsets(beat);
+    const k = this.currentSub;
+    if (k + 1 < offsets.length) {
+      this.nextNoteTime += (offsets[k + 1] - offsets[k]) * spe;
+      this.currentSub = k + 1;
+      return false;
+    }
+    this.nextNoteTime += ((this.meter.beatLengths[beat] ?? 2) - (offsets[k] ?? 0)) * spe;
+    this.currentSub = 0;
+    this.currentBeat = beat + 1;
+    if (this.currentBeat >= this.meter.beatLengths.length) {
+      this.currentBeat = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /** Keep the position valid after the meter or subdivision changed under a running metronome. */
+  private clampPosition() {
+    if (this.currentBeat >= this.meter.beatLengths.length) this.currentBeat = 0;
+    if (this.currentSub >= this.clickOffsets(this.currentBeat).length) this.currentSub = 0;
   }
 
   private scheduleRegularNote() {
+    this.clampPosition();
     const time = this.nextNoteTime;
-    const isMain = this.currentSub === 0;
-    const isFirst = isMain && this.currentBeat === 0;
-    const weak = isMain && !isFirst && this.beatUnit === 8 && !this.accents.has(this.currentBeat);
+    const offsets = this.clickOffsets(this.currentBeat);
+    const isBeatStart = this.currentSub === 0;
+    const isFirst = isBeatStart && this.currentBeat === 0;
+    // Medium accent on the beats that carry one; every other click (e.g. 2, 3, 5, 6 in 6/8) is a soft ghost note.
+    const isAccent = isBeatStart && this.meter.accentBeats.has(this.currentBeat);
+    const slot = Math.floor(this.meter.beatStarts[this.currentBeat] + offsets[this.currentSub]);
 
-    if (!this.muted) this.playSoundKit(time, isMain, isFirst, weak ? WEAK_BEAT_GAIN : 1);
-    this.pushVisual({ time, beat: this.currentBeat, sub: this.currentSub, bar: this.currentBar, countIn: false, countText: null });
+    if (!this.muted) this.playSoundKit(time, isFirst || isAccent, isFirst, 1);
+    this.pushVisual({ time, beat: this.currentBeat, sub: this.currentSub, slot, bar: this.currentBar, countIn: false, countText: null });
 
-    this.advance();
-    if (this.currentSub >= this.subdivision) {
-      this.currentSub = 0;
-      this.currentBeat++;
-      if (this.currentBeat >= this.beatsPerBar) {
-        this.currentBeat = 0;
-        this.currentBar++;
-      }
-    }
+    if (this.stepForward()) this.currentBar++;
   }
 
-  /** Two-bar count-in. Vocals and on-screen words only on main beats; subdivisions play ghost notes. */
+  /** Two-bar count-in. Vocals and on-screen words only on main beats; other clicks are ghost notes. */
   private scheduleCountInNote() {
-    const time = this.nextNoteTime;
-    const beats = this.beatsPerBar;
+    const beats = this.meter.beatLengths.length;
+    const countBeat = this.countInBeatIndex % beats;
     const barNumber = Math.floor(this.countInBeatIndex / beats) + 1;
-    const beatInBar = (this.countInBeatIndex % beats) + 1;
+    const beatInBar = countBeat + 1;
+    this.currentBeat = countBeat;
+    this.clampPosition();
+
+    const time = this.nextNoteTime;
+    const offsets = this.clickOffsets(countBeat);
+    const slot = Math.floor(this.meter.beatStarts[countBeat] + offsets[this.currentSub]);
 
     if (this.currentSub === 0) {
       const { vocalKey, word } = countInWord(beats, barNumber, beatInBar);
       this.playSoundKit(time, true, beatInBar === 1, 1);
       if (vocalKey && this.countInVoice) this.playVocalCount(time, vocalKey, barNumber === 1);
-      this.pushVisual({ time, beat: beatInBar - 1, sub: 0, bar: barNumber, countIn: true, countText: word });
+      this.pushVisual({ time, beat: countBeat, sub: 0, slot, bar: barNumber, countIn: true, countText: word });
     } else {
       this.playSoundKit(time, false, false, 1);
     }
 
-    this.advance();
-    if (this.currentSub >= this.subdivision) {
-      this.currentSub = 0;
-      this.countInBeatIndex++;
-    }
+    this.stepForward();
+    if (this.currentSub === 0) this.countInBeatIndex++; // a whole beat is done
     if (this.countInBeatIndex >= beats * 2) {
       this.countingIn = false;
       this.currentBeat = 0;
@@ -509,7 +548,7 @@ export class MetronomeEngine {
     let latest: TickEvent | null = null;
     while (this.visualQueue.length && this.visualQueue[0].time <= heard) {
       const e = this.visualQueue.shift()!;
-      latest = { beat: e.beat, sub: e.sub, bar: e.bar, countIn: e.countIn, countText: e.countText };
+      latest = { beat: e.beat, sub: e.sub, slot: e.slot, bar: e.bar, countIn: e.countIn, countText: e.countText };
     }
     if (latest) this.emit(latest);
   }

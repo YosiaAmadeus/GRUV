@@ -5,6 +5,7 @@ import type { TickEvent } from "@/lib/audio/MetronomeEngine";
 import {
   bpmFromTaps,
   clampBpm,
+  coerceSubdivision,
   isSoundKit,
   isSubdivision,
   isSupportedSig,
@@ -87,6 +88,7 @@ function sanitize(raw: unknown): Partial<PlayerValues> {
   if (typeof r.volume === "number" && r.volume >= 0 && r.volume <= 1) out.volume = r.volume;
   if (typeof r.activeSetlistId === "string" || r.activeSetlistId === null) out.activeSetlistId = r.activeSetlistId as string | null;
   if (typeof r.currentTrackId === "string" || r.currentTrackId === null) out.currentTrackId = r.currentTrackId as string | null;
+  if (out.subdivision !== undefined) out.subdivision = coerceSubdivision(out.subdivision, out.beatUnit ?? 4);
   return out;
 }
 
@@ -121,11 +123,14 @@ export const usePlayer = create<PlayerState>()(
       setTimeSignature: (beats, unit) => {
         if (!isSupportedSig(beats, unit)) return;
         engine().setTimeSignature(beats, unit);
-        set({ beats, beatUnit: unit });
+        const subdivision = coerceSubdivision(get().subdivision, unit);
+        engine().setSubdivision(subdivision);
+        set({ beats, beatUnit: unit, subdivision });
       },
       setSubdivision: (value) => {
-        engine().setSubdivision(value);
-        set({ subdivision: value });
+        const subdivision = coerceSubdivision(value, get().beatUnit);
+        engine().setSubdivision(subdivision);
+        set({ subdivision });
       },
       setCountIn: (value) => {
         engine().setCountIn(value);

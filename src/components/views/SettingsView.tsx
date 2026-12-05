@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { Select } from "@/components/ui/Select";
 import { Switch } from "@/components/ui/Switch";
-import { MAX_BPM, MIN_BPM, SOUND_KITS, SUBDIVISION_VALUES, TIME_SIGNATURES, clampBpm, isSoundKit, parseSig, sigLabel, subdivisionLabel } from "@/lib/music";
+import { MAX_BPM, MIN_BPM, SOUND_KITS, TIME_SIGNATURES, clampBpm, coerceSubdivision, isSoundKit, parseSig, sigLabel, subdivisionName, subdivisionsFor, type Subdivision } from "@/lib/music";
 import { usePlayer } from "@/lib/store/player";
 import { useSettings } from "@/lib/store/settings";
 import { toast } from "@/lib/store/toast";
@@ -41,7 +41,7 @@ export function SettingsView() {
       <PageHeader eyebrow="Preferences" title="Settings" description="Saved on this device." />
 
       <Section title="Defaults">
-        <Row id="def-bpm" title="Starting tempo" description="Used for free tempo and new songs.">
+        <Row id="def-bpm" title="Starting tempo" description="Used for Free Tempo and new songs.">
           <Input
             id="def-bpm"
             inputMode="numeric"
@@ -55,14 +55,17 @@ export function SettingsView() {
           />
           <span id="def-bpm-range" className="sr-only">{`${MIN_BPM} to ${MAX_BPM}`}</span>
         </Row>
-        <Row id="def-sig" title="Time signature">
+        <Row id="def-sig" title="Time Signature">
           <Select
             id="def-sig"
             className="h-11"
             value={sigLabel(s.defaultBeats, s.defaultBeatUnit)}
             onChange={(e) => {
               const sig = parseSig(e.target.value);
-              if (sig) s.update({ defaultBeats: sig.beats, defaultBeatUnit: sig.unit });
+              if (sig) {
+                const subdivision = coerceSubdivision(s.defaultSubdivision, sig.unit);
+                s.update({ defaultBeats: sig.beats, defaultBeatUnit: sig.unit, defaultSubdivision: subdivision });
+              }
             }}
           >
             {TIME_SIGNATURES.map((t) => (
@@ -73,10 +76,10 @@ export function SettingsView() {
           </Select>
         </Row>
         <Row id="def-sub" title="Subdivision">
-          <Select id="def-sub" className="h-11" value={s.defaultSubdivision} onChange={(e) => s.update({ defaultSubdivision: Number(e.target.value) as 1 | 2 | 3 | 4 })}>
-            {SUBDIVISION_VALUES.map((v) => (
+          <Select id="def-sub" className="h-11" value={s.defaultSubdivision} onChange={(e) => s.update({ defaultSubdivision: Number(e.target.value) as Subdivision })}>
+            {subdivisionsFor(s.defaultBeatUnit).map((v) => (
               <option key={v} value={v}>
-                {subdivisionLabel(v, s.defaultBeatUnit)}
+                {subdivisionName(v, s.defaultBeatUnit)}
               </option>
             ))}
           </Select>

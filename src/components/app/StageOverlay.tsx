@@ -41,7 +41,7 @@ export function StageOverlay() {
           <div className="eyebrow truncate">
             {setlist ? `${setlist.name} · ${index + 1}/${setlist.tracks.length}` : "Stage mode"}
           </div>
-          <div className="truncate font-display text-2xl font-bold md:text-4xl [@media(max-height:520px)]:text-xl">{track?.title ?? "Free tempo"}</div>
+          <div className="truncate font-display text-2xl font-bold md:text-4xl [@media(max-height:520px)]:text-xl">{track?.title ?? "Free Tempo"}</div>
         </div>
         <button
           type="button"
@@ -59,7 +59,7 @@ export function StageOverlay() {
             {counting
               ? `COUNT-IN · ${sigLabel(beats, unit)}`
               : playing && position
-                ? `BAR ${position.bar} · BEAT ${position.beat + 1} · ${sigLabel(beats, unit)}`
+                ? `BAR ${position.bar} · BEAT ${(unit === 8 ? position.slot : position.beat) + 1} · ${sigLabel(beats, unit)}`
                 : `STOPPED · ${sigLabel(beats, unit)}`}
           </span>
         </div>

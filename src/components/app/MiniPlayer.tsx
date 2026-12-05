@@ -24,7 +24,7 @@ export function MiniPlayer({ vertical = false }: { vertical?: boolean }) {
       <Link href="/" className="min-w-0 flex-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <div className="flex items-center gap-2">
           <span className={cn("size-2 shrink-0 rounded-full", playing ? "glow bg-primary" : "bg-muted-foreground/40")} />
-          <span className="truncate text-sm font-semibold">{track?.title ?? "Free tempo"}</span>
+          <span className="truncate text-sm font-semibold">{track?.title ?? "Free Tempo"}</span>
         </div>
         <div className="tabular truncate font-mono text-xs text-muted-foreground">
           {bpm} BPM · {sigLabel(beats, unit)}

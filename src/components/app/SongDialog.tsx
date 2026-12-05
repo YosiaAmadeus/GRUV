@@ -10,13 +10,14 @@ import { Switch } from "@/components/ui/Switch";
 import {
   MAX_BPM,
   MIN_BPM,
-  SUBDIVISION_VALUES,
   TIME_SIGNATURES,
   formatDuration,
   parseDuration,
   parseSig,
   sigLabel,
-  subdivisionLabel,
+  coerceSubdivision,
+  subdivisionName,
+  subdivisionsFor,
 } from "@/lib/music";
 import { usePlayer } from "@/lib/store/player";
 import { useSettings } from "@/lib/store/settings";
@@ -54,7 +55,7 @@ function fromDefaults(): FormState {
     artist: "",
     bpm: String(d.defaultBpm),
     sig: sigLabel(d.defaultBeats, d.defaultBeatUnit),
-    subdivision: d.defaultSubdivision,
+    subdivision: coerceSubdivision(d.defaultSubdivision, d.defaultBeatUnit),
     countIn: false,
     duration: "",
     notes: "",
@@ -144,8 +145,16 @@ function SongForm({
         <Field label={`BPM (${MIN_BPM}–${MAX_BPM})`} htmlFor={`${uid}-bpm`}>
           <Input id={`${uid}-bpm`} inputMode="numeric" value={form.bpm} onChange={(e) => set("bpm", e.target.value.replace(/\D/g, "").slice(0, 3))} />
         </Field>
-        <Field label="Time" htmlFor={`${uid}-sig`}>
-          <Select id={`${uid}-sig`} className="h-11" value={form.sig} onChange={(e) => set("sig", e.target.value)}>
+        <Field label="Time Signature" htmlFor={`${uid}-sig`}>
+          <Select id={`${uid}-sig`} className="h-11" value={form.sig}
+            onChange={(e) => {
+              const next = parseSig(e.target.value);
+              setForm((f) => {
+                const subdivision = !next ? f.subdivision : coerceSubdivision(f.subdivision, next.unit);
+                return { ...f, sig: e.target.value, subdivision };
+              });
+            }}
+          >
             {TIME_SIGNATURES.map((s) => (
               <option key={sigLabel(s.beats, s.unit)} value={sigLabel(s.beats, s.unit)}>
                 {sigLabel(s.beats, s.unit)}
@@ -155,9 +164,9 @@ function SongForm({
         </Field>
         <Field label="Subdivision" htmlFor={`${uid}-sub`}>
           <Select id={`${uid}-sub`} className="h-11" value={form.subdivision} onChange={(e) => set("subdivision", Number(e.target.value))}>
-            {SUBDIVISION_VALUES.map((v) => (
+            {subdivisionsFor(parseSig(form.sig)?.unit ?? 4).map((v) => (
               <option key={v} value={v}>
-                {subdivisionLabel(v, parseSig(form.sig)?.unit ?? 4)}
+                {subdivisionName(v, parseSig(form.sig)?.unit ?? 4)}
               </option>
             ))}
           </Select>

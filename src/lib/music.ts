@@ -29,7 +29,7 @@ export interface TimeSignature {
   unit: BeatUnit;
 }
 
-// x/4 values the app already stored (3, 4, 6, 7, 8) plus the design's extra meters.
+// Time signatures offered in the UI.
 export const TIME_SIGNATURES: TimeSignature[] = [
   { beats: 2, unit: 4 },
   { beats: 3, unit: 4 },
@@ -40,7 +40,6 @@ export const TIME_SIGNATURES: TimeSignature[] = [
   { beats: 8, unit: 4 },
   { beats: 6, unit: 8 },
   { beats: 7, unit: 8 },
-  { beats: 12, unit: 8 },
 ];
 
 export function sigLabel(beats: number, unit: number): string {
@@ -56,26 +55,134 @@ export function parseSig(value: string): TimeSignature | null {
   return isSupportedSig(b, u) ? { beats: b, unit: u as BeatUnit } : null;
 }
 
-/** Beat indexes (0-based) that get an accent. Beat 0 is always the downbeat. */
-export function accentBeats(beats: number, unit: number): Set<number> {
-  if (unit === 8 && beats === 7) return new Set([0, 2, 4]); // 2+2+3
-  if (unit === 8 && beats % 3 === 0) return new Set(Array.from({ length: beats / 3 }, (_, i) => i * 3));
-  return new Set([0]);
+// ---------------------------------------------------------------------------
+// Meter: the counts in a bar. /4 meters count quarter notes; /8 meters count every eighth note
+// (6/8 = six counts, 7/8 = seven). All lengths below are in eighth notes.
+
+export interface MeterInfo {
+  /** Length of each counted beat (4/4 -> [2,2,2,2], 6/8 -> [1,1,1,1,1,1]). */
+  beatLengths: number[];
+  /** Beats that get a medium accent besides the downbeat: every beat in /4, the group starts in /8. */
+  accentBeats: Set<number>;
+  /** Eighth notes in one tempo (BPM) beat: 2 for a quarter note, 1 for an eighth note. */
+  eighthsPerBpmBeat: number;
+  /** Note symbol the BPM refers to. */
+  bpmSymbol: string;
+  /** Eighth notes in the whole bar. */
+  totalEighths: number;
+  /** Position (in eighths) at which each beat starts. */
+  beatStarts: number[];
 }
 
-export type Subdivision = 1 | 2 | 3 | 4;
+/** How the eighths of a /8 bar are grouped: 6/8 = 3+3, 7/8 = 2+2+3. */
+function eighthGroups(beats: number): number[] {
+  if (beats === 6) return [3, 3];
+  if (beats === 7) return [2, 2, 3];
+  return [beats];
+}
 
-export const SUBDIVISION_VALUES: Subdivision[] = [1, 2, 3, 4];
+export function meterInfo(beats: number, unit: number): MeterInfo {
+  const quarters = unit !== 8;
+  const beatLengths = Array.from({ length: beats }, () => (quarters ? 2 : 1));
+  const accentBeats = new Set<number>();
+  if (quarters) {
+    for (let i = 1; i < beats; i++) accentBeats.add(i);
+  } else {
+    let at = 0;
+    for (const group of eighthGroups(beats)) {
+      if (at > 0) accentBeats.add(at);
+      at += group;
+    }
+  }
+  const beatStarts: number[] = [];
+  let pos = 0;
+  for (const length of beatLengths) {
+    beatStarts.push(pos);
+    pos += length;
+  }
+  return {
+    beatLengths,
+    accentBeats,
+    eighthsPerBpmBeat: quarters ? 2 : 1,
+    bpmSymbol: quarters ? "♩" : "♪",
+    totalEighths: pos,
+    beatStarts,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Subdivision: how finely each COUNT is divided. Same list and same meaning in every meter, so
+// "1/8" always sounds twice as fast as "1/4" and "1/16" four times as fast:
+//   1 = 1/4 (the count itself)   2 = 1/8 (two per count)   3 = triplet (three per count)
+//   4 = 1/16 (four per count)    5 = swing (triplet with the middle note skipped)
+// In x/4 a count is a quarter note; in 6/8 and 7/8 a count is an eighth note. Stored as a number in the database.
+
+export type Subdivision = 1 | 2 | 3 | 4 | 5;
+
+export const SUBDIVISION_VALUES: Subdivision[] = [1, 2, 3, 4, 5];
 
 export function isSubdivision(value: unknown): value is Subdivision {
-  return value === 1 || value === 2 || value === 3 || value === 4;
+  return value === 1 || value === 2 || value === 3 || value === 4 || value === 5;
 }
 
-/** Label relative to the beat unit: in x/4, 2 = 1/8; in x/8, 2 = 1/16. */
+/** Subdivisions offered, in display order (the same for every meter). */
+export function subdivisionsFor(unit: number): Subdivision[] {
+  void unit;
+  return [1, 2, 3, 5, 4];
+}
+
+export function isSubdivisionAllowed(sub: number, unit: number): boolean {
+  return (subdivisionsFor(unit) as number[]).includes(sub);
+}
+
+/** Falls back to "the count itself" when a subdivision is not offered for the meter. */
+export function coerceSubdivision(sub: number, unit: number): Subdivision {
+  return isSubdivisionAllowed(sub, unit) ? (sub as Subdivision) : 1;
+}
+
 export function subdivisionLabel(value: number, unit: number = 4): string {
-  if (value === 3) return "Triplet";
-  if (value === 1) return `1/${unit}`;
-  return `1/${unit * value}`;
+  void unit;
+  switch (value) {
+    case 1:
+      return "1/4";
+    case 2:
+      return "1/8";
+    case 3:
+      return "Triplet";
+    case 4:
+      return "1/16";
+    case 5:
+      return "Swing";
+    default:
+      return "";
+  }
+}
+
+/** Longer name for menus and tooltips. */
+export function subdivisionName(value: number, unit: number = 4): string {
+  return value === 5 ? "Swing (triplet skip)" : subdivisionLabel(value, unit);
+}
+
+/** Click positions inside one counted beat, in eighth notes from the start of the beat. */
+export function beatClickOffsets(subdivision: number, beatLength: number): number[] {
+  const L = beatLength;
+  switch (subdivision) {
+    case 2:
+      return [0, L / 2];
+    case 3:
+      return [0, L / 3, (2 * L) / 3];
+    case 4:
+      return [0, L / 4, L / 2, (3 * L) / 4];
+    case 5:
+      return [0, (2 * L) / 3];
+    default:
+      return [0];
+  }
+}
+
+/** How many clicks one bar contains. */
+export function clicksPerBar(beats: number, unit: number, subdivision: number): number {
+  return meterInfo(beats, unit).beatLengths.reduce((n, length) => n + beatClickOffsets(subdivision, length).length, 0);
 }
 
 export function formatDuration(totalSeconds: number | null | undefined): string {

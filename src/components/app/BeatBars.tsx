@@ -1,8 +1,11 @@
-import { accentBeats } from "@/lib/music";
 import { cn } from "@/lib/cn";
+import { meterInfo } from "@/lib/music";
 import type { Position } from "@/lib/store/player";
 
-/** One bar per beat: tall downbeat, medium accents (x/8 groupings), short weak beats. */
+/**
+ * /4 meters: one bar per beat (tall downbeat).
+ * /8 meters: one bar per eighth note, so 6/8 reads as two groups of three (tall, short, short, medium, short, short).
+ */
 export function BeatBars({
   beats,
   unit,
@@ -16,18 +19,22 @@ export function BeatBars({
   playing: boolean;
   size?: "md" | "lg";
 }) {
-  const accents = accentBeats(beats, unit);
-  const dense = beats > 8;
+  const meter = meterInfo(beats, unit);
+  const perEighth = unit === 8;
+  const count = perEighth ? meter.totalEighths : meter.beatLengths.length;
+  const activeIndex = playing && position ? (perEighth ? position.slot : position.beat) : -1;
+  const dense = count > 8;
+
   return (
     <div
       role="img"
-      aria-label={playing && position ? `Beat ${position.beat + 1} of ${beats}` : `${beats} beats per bar`}
+      aria-label={playing && position ? `Beat ${position.beat + 1} of ${meter.beatLengths.length}` : `${beats}/${unit}`}
       className={cn("flex w-full items-end justify-center", size === "lg" ? (dense ? "gap-1.5 sm:gap-3" : "gap-3") : dense ? "gap-1" : "gap-2")}
     >
-      {Array.from({ length: beats }).map((_, i) => {
-        const active = playing && position?.beat === i;
+      {Array.from({ length: count }).map((_, i) => {
+        const active = i === activeIndex;
         const first = i === 0;
-        const accent = accents.has(i);
+        const accent = perEighth && !first && meter.accentBeats.has(i);
         return (
           <div
             key={i}

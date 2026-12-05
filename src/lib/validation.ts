@@ -1,7 +1,7 @@
 // Input validation shared by server actions and client forms.
 // Server actions are public endpoints: every argument must be validated here, never trusted.
 
-import { MAX_BPM, MIN_BPM, isSubdivision, isSupportedSig } from "./music";
+import { MAX_BPM, MIN_BPM, isSubdivision, isSubdivisionAllowed, isSupportedSig } from "./music";
 
 export const LIMITS = {
   setlists: 5,
@@ -67,6 +67,9 @@ export function parseTrackInput(raw: unknown): Parsed<TrackInput> {
 
   const subdivision = r.subdivision ?? 1;
   if (!isSubdivision(subdivision)) return { ok: false, error: "Unsupported subdivision." };
+  if (!isSubdivisionAllowed(subdivision, beatUnit)) {
+    return { ok: false, error: "That subdivision isn't available for this time signature." };
+  }
 
   const countIn = r.countIn ?? false;
   if (typeof countIn !== "boolean") return { ok: false, error: "Invalid count-in value." };

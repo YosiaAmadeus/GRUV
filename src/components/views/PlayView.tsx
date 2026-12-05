@@ -11,7 +11,7 @@ import { Select } from "@/components/ui/Select";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Switch";
 import { cn } from "@/lib/cn";
-import { MAX_BPM, MIN_BPM, SOUND_KITS, SUBDIVISION_VALUES, TIME_SIGNATURES, isSoundKit, parseSig, sigLabel, subdivisionLabel } from "@/lib/music";
+import { MAX_BPM, MIN_BPM, SOUND_KITS, TIME_SIGNATURES, isSoundKit, meterInfo, parseSig, sigLabel, subdivisionLabel, subdivisionName, subdivisionsFor } from "@/lib/music";
 import { useLibrary } from "@/lib/store/library";
 import { hasUnsavedChanges, usePlayer } from "@/lib/store/player";
 import { useCurrentTrack } from "@/lib/store/selectors";
@@ -69,9 +69,9 @@ export function PlayView() {
       <section className="flex min-w-0 flex-col gap-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="eyebrow truncate">{setlist && index >= 0 ? `${setlist.name} · ${index + 1} of ${setlist.tracks.length}` : setlist ? setlist.name : "Free tempo"}</div>
+            <div className="eyebrow truncate">{setlist && index >= 0 ? `${setlist.name} · ${index + 1} of ${setlist.tracks.length}` : setlist ? setlist.name : "Free Tempo"}</div>
             <div className="mt-1 flex min-w-0 items-center gap-1">
-              <h1 className="min-w-0 truncate text-2xl font-bold md:text-4xl">{track?.title ?? (setlist ? "No song selected" : "Free tempo")}</h1>
+              <h1 className="min-w-0 truncate text-2xl font-bold md:text-4xl">{track?.title ?? (setlist ? "No song selected" : "Free Tempo")}</h1>
               {track && (
                 <>
                   <Button variant="ghost" size="icon" className="shrink-0" aria-label="Edit song" title="Edit song" onClick={() => setSongDialog("edit")}>
@@ -136,7 +136,14 @@ export function PlayView() {
                   {p.bpm}
                 </button>
               )}
-              <span className="eyebrow mt-2 text-center">{counting ? "Count-in" : "BPM · tap to edit"}</span>
+              <span className="eyebrow mt-2 text-center">{counting ? (
+                "Count-in"
+              ) : (
+                <>
+                  BPM <span className="font-sans text-base normal-case leading-none">{meterInfo(p.beats, unit).bpmSymbol}</span>
+                  {unit === 8 && p.beats === 6 && <> (♩. = {Math.round(p.bpm / 3)})</>} · tap to edit
+                </>
+              )}</span>
             </div>
             <Button variant="surface" size="xl" className="w-16 shrink-0 px-0 sm:w-20 md:w-24" aria-label="Increase BPM" onClick={() => p.nudgeBpm(1)}>
               <Plus />
@@ -153,10 +160,10 @@ export function PlayView() {
 
           <div className="grid w-full grid-cols-3 gap-2 sm:gap-3">
             <Readout label="Bar" value={p.playing && p.position ? (counting ? "CUE" : String(p.position.bar)) : "—"} />
-            <Readout label="Beat" value={p.playing && p.position ? String(p.position.beat + 1) : "—"} />
+            <Readout label="Beat" value={p.playing && p.position ? String((unit === 8 ? p.position.slot : p.position.beat) + 1) : "—"} />
             <div className="rounded-lg bg-surface-2 px-2 py-2 text-center">
               <label htmlFor="time-signature" className="eyebrow">
-                Time
+                Time Signature
               </label>
               <Select
                 id="time-signature"
@@ -213,7 +220,7 @@ export function PlayView() {
           <Button variant={p.playing ? "surface" : "play"} size="xl" onClick={p.play} disabled={p.playing}>
             <Play className="fill-current" /> {p.playing ? "Playing" : "Start"}
           </Button>
-          <Button variant="stop" size="xl" onClick={p.stop} className={cn(!p.playing && "opacity-80")}>
+          <Button variant="stop" size="xl" onClick={p.stop} disabled={!p.playing}>
             <Square className="fill-current" /> STOP
           </Button>
         </div>
@@ -258,7 +265,7 @@ export function PlayView() {
           </Button>
         </div>
 
-        <div className="panel grid gap-4 p-4 sm:grid-cols-2">
+        <div className="panel grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-1 min-[1400px]:grid-cols-2">
           <div>
             <label htmlFor="click-sound" className="eyebrow mb-2 block">
               Click sound
@@ -281,14 +288,16 @@ export function PlayView() {
               <Slider id="volume" min={0} max={1} step={0.01} value={p.volume} onValueChange={p.setVolume} />
             </div>
           </div>
-          <div className="sm:col-span-2">
+          <div className="sm:col-span-2 lg:col-span-1 min-[1400px]:col-span-2">
             <div className="eyebrow mb-2">Subdivision</div>
-            <div role="radiogroup" aria-label="Subdivision" className="grid grid-cols-4 gap-1 rounded-xl bg-surface-2 p-1">
-              {SUBDIVISION_VALUES.map((v) => (
+            <div role="radiogroup" aria-label="Subdivision" className={cn("grid gap-1 rounded-xl bg-surface-2 p-1", "grid-cols-5")}>
+              {subdivisionsFor(unit).map((v) => (
                 <button
                   key={v}
                   type="button"
                   role="radio"
+                  aria-label={subdivisionName(v, unit)}
+                  title={subdivisionName(v, unit)}
                   aria-checked={p.subdivision === v}
                   disabled={p.playing}
                   onClick={() => p.setSubdivision(v)}
@@ -302,7 +311,7 @@ export function PlayView() {
               ))}
             </div>
           </div>
-          <div className="flex items-center justify-between gap-4 rounded-lg bg-surface-2 px-3 py-2.5 sm:col-span-2">
+          <div className="flex items-center justify-between gap-4 rounded-lg bg-surface-2 px-3 py-2.5 sm:col-span-2 lg:col-span-1 min-[1400px]:col-span-2">
             <label htmlFor="count-in" className="flex items-center gap-3 text-sm">
               <Mic2 className={cn("size-4", p.countIn ? "text-warning" : "text-muted-foreground")} />
               <span>

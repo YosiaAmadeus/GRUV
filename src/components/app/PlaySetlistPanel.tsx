@@ -155,7 +155,7 @@ export function PlaySetlistPanel({ onSaveNew, saveNewDisabled }: { onSaveNew?: (
         </Link>
         {setlist && (
           <button type="button" onClick={exitSetlist} className="text-sm text-muted-foreground hover:text-foreground">
-            Free tempo
+            Free Tempo
           </button>
         )}
       </div>
