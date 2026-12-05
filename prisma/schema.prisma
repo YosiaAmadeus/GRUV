@@ -82,14 +82,12 @@ model Setlist {
 model Track {
   id            String   @id @default(cuid())
   title         String
-  artist        String?  @db.VarChar(100)
   bpm           Int
   timeSignature Int      @default(4) // beats per bar (numerator)
   beatUnit      Int      @default(4) // note value of one beat (denominator): 4 or 8
   subdivision   Int      @default(1)
   countIn       Boolean  @default(false)
   durationSec   Int?
-  notes         String?  @db.VarChar(500)
   order         Int      @default(0)
   
   setlistId     String

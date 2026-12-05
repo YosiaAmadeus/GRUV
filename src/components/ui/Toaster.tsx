@@ -11,7 +11,7 @@ export function Toaster() {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 bottom-[calc(10.5rem+env(safe-area-inset-bottom))] z-[60] flex flex-col items-center gap-2 px-4 md:bottom-6"
+      className="app-toaster pointer-events-none fixed inset-x-0 z-[60] flex flex-col items-center gap-2 px-4"
     >
       {toasts.map((t) => {
         const Icon = t.kind === "error" ? CircleAlert : t.kind === "success" ? CircleCheck : Info;

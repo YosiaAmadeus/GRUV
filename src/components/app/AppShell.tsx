@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { AudioLines, Library, ListMusic, Play, Settings, Sparkles, type LucideIcon } from "lucide-react";
+import { signIn } from "next-auth/react";
+import { AudioLines, Library, ListMusic, LogIn, Play, Settings, Sparkles, Square, Volume2, VolumeX, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { usePlayer } from "@/lib/store/player";
 import { useUi } from "@/lib/store/ui";
-import { AccountButton } from "./AccountButton";
+import { useAuthStatus } from "@/lib/useAuthStatus";
+import { AccountButton, UserAvatar } from "./AccountButton";
 import { MiniPlayer } from "./MiniPlayer";
 import { StageOverlay } from "./StageOverlay";
 
@@ -33,6 +36,78 @@ function Logo({ compact = false }: { compact?: boolean }) {
   );
 }
 
+/** Slim icon-only navigation for landscape phones, where a sidebar or bottom bar would eat the screen. */
+function Rail({ pathname }: { pathname: string }) {
+  const playing = usePlayer((s) => s.playing);
+  const muted = usePlayer((s) => s.muted);
+  const togglePlay = usePlayer((s) => s.togglePlay);
+  const toggleMute = usePlayer((s) => s.toggleMute);
+  const { session, status } = useAuthStatus();
+
+  const item = "grid size-10 shrink-0 place-items-center rounded-lg touch-manipulation [@media(max-height:419px)]:size-8";
+  const name = session?.user?.name ?? session?.user?.email ?? "account";
+
+  return (
+    <aside
+      aria-label="Navigation"
+      className="app-rail fixed inset-y-0 left-0 z-30 w-16 flex-col items-center gap-1 overflow-y-auto border-r border-sidebar-border bg-sidebar py-2 [scrollbar-width:none]"
+    >
+      <Link
+        href="/"
+        aria-label="GRUV"
+        className="mb-1 grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground [@media(max-height:340px)]:hidden"
+      >
+        <AudioLines className="size-4" strokeWidth={2.5} />
+      </Link>
+      <nav aria-label="Main" className="flex flex-col items-center gap-1">
+        {NAV.map(({ href, label, icon: Icon }) => {
+          const active = isActive(pathname, href);
+          return (
+            <Link
+              key={href}
+              href={href}
+              aria-label={label}
+              title={label}
+              aria-current={active ? "page" : undefined}
+              className={cn(item, active ? "bg-primary-soft text-primary" : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground")}
+            >
+              <Icon className="size-5" />
+            </Link>
+          );
+        })}
+      </nav>
+      <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+        <button
+          type="button"
+          onClick={toggleMute}
+          aria-label={muted ? "Unmute" : "Mute"}
+          aria-pressed={muted}
+          className={cn(item, "border", muted ? "border-warning/50 text-warning" : "border-border bg-surface-2")}
+        >
+          {muted ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}
+        </button>
+        <button
+          type="button"
+          onClick={togglePlay}
+          aria-label={playing ? "Stop" : "Play"}
+          className={cn(item, "font-bold", playing ? "bg-stop text-stop-foreground" : "bg-primary text-primary-foreground")}
+        >
+          {playing ? <Square className="size-5 fill-current" /> : <Play className="size-5 fill-current" />}
+        </button>
+        {status === "authenticated" ? (
+          <Link href="/settings" aria-label={`Account: ${name}. Open settings`} title={name} className={cn(item, "hover:bg-sidebar-accent")}>
+            <UserAvatar image={session?.user?.image} name={name} className="size-6" />
+          </Link>
+        ) : status === "loading" ? null : (
+          <button type="button" onClick={() => signIn("google")} aria-label="Sign in" title="Sign in" className={cn(item, "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground")}>
+            <LogIn className="size-5" />
+          </button>
+        )}
+      </div>
+    </aside>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const stage = useUi((s) => s.stage);
@@ -40,8 +115,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <>
       {/* The page tree stays mounted behind the stage so no state is lost; it is just hidden and inert. */}
-      <div className={cn("min-h-dvh md:pl-60", stage && "hidden")} inert={stage}>
-        <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-sidebar-border bg-sidebar p-4 md:flex">
+      <div className={cn("app-shell min-h-dvh", stage && "hidden")} inert={stage}>
+        <aside className="app-sidebar fixed inset-y-0 left-0 z-30 w-60 flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar p-4">
           <div className="px-2 py-2">
             <Logo />
             <p className="mt-2 text-xs text-muted-foreground">Lock the tempo, find your Gruv.</p>
@@ -66,22 +141,24 @@ export function AppShell({ children }: { children: ReactNode }) {
               );
             })}
           </nav>
-          <div className="mt-auto flex flex-col gap-3">
-            <MiniPlayer vertical />
-            <AccountButton />
+          <div className="mt-auto flex flex-col gap-3 pt-6">
+            {pathname !== "/" && <MiniPlayer vertical />}
+            <AccountButton showStatus />
           </div>
         </aside>
 
-        <header className="pt-safe sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur md:hidden">
-          <div className="flex h-14 items-center justify-between px-4">
+        <Rail pathname={pathname} />
+
+        <header className="app-header pt-safe sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur">
+          <div className="flex h-14 items-center justify-between px-4 [@media(max-height:560px)]:h-11">
             <Logo />
             <AccountButton />
           </div>
         </header>
 
-        <main className="pb-[calc(10.5rem+env(safe-area-inset-bottom))] md:pb-10">{children}</main>
+        <main className="app-main">{children}</main>
 
-        <div className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-border bg-sidebar md:hidden">
+        <div className="app-bottombar pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-border bg-sidebar">
           {pathname !== "/" && <MiniPlayer />}
           <nav aria-label="Main" className="grid grid-cols-5 border-t border-border first:border-t-0">
             {NAV.map(({ href, label, icon: Icon }) => {
@@ -92,7 +169,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   href={href}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "flex h-16 flex-col items-center justify-center gap-1 text-[11px] font-semibold touch-manipulation",
+                    "flex h-16 flex-col items-center justify-center gap-1 text-[11px] font-semibold touch-manipulation [@media(max-height:560px)]:h-14",
                     active ? "text-primary" : "text-muted-foreground",
                   )}
                 >

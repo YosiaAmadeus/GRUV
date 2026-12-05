@@ -95,14 +95,12 @@ export async function duplicateSetlist(id: unknown): Promise<ActionResult<{ id: 
           tracks: {
             create: source.tracks.map((t, i) => ({
               title: t.title,
-              artist: t.artist,
               bpm: t.bpm,
               timeSignature: t.timeSignature,
               beatUnit: t.beatUnit,
               subdivision: t.subdivision,
               countIn: t.countIn,
               durationSec: t.durationSec,
-              notes: t.notes,
               order: i,
             })),
           },
@@ -184,21 +182,31 @@ export async function deleteTrack(trackId: unknown): Promise<ActionResult> {
   });
 }
 
-/** Move a song one position up (-1) or down (+1) and renumber the setlist 0..n-1. */
-export async function moveTrack(trackId: unknown, direction: unknown): Promise<ActionResult> {
-  const pid = parseId(trackId);
-  if (!pid.ok) return fail(pid.error);
-  if (direction !== -1 && direction !== 1) return fail("Invalid direction.");
+/**
+ * Save a new song order. `orderedIds` must be exactly the songs of the setlist (no more, no fewer),
+ * so a stale screen can never overwrite changes made elsewhere.
+ */
+export async function reorderTracks(setlistId: unknown, orderedIds: unknown): Promise<ActionResult> {
+  const sid = parseId(setlistId);
+  if (!sid.ok) return fail(sid.error);
+  if (!Array.isArray(orderedIds) || orderedIds.length > LIMITS.tracksPerSetlist) return fail("Invalid song order.");
+  const ids: string[] = [];
+  for (const id of orderedIds) {
+    const pid = parseId(id);
+    if (!pid.ok) return fail("Invalid song order.");
+    ids.push(pid.value);
+  }
+  if (new Set(ids).size !== ids.length) return fail("Invalid song order.");
+
   return run(async (userId) => {
     await prisma.$transaction(async (tx) => {
-      const track = await tx.track.findFirst({ where: { id: pid.value, setlist: { userId } }, select: { setlistId: true } });
-      if (!track) throw new UserError(NOT_FOUND);
-      const siblings = await tx.track.findMany({ where: { setlistId: track.setlistId }, ...tracksOrdered, select: { id: true } });
-      const from = siblings.findIndex((t) => t.id === pid.value);
-      const to = from + direction;
-      if (to < 0 || to >= siblings.length) return;
-      const ids = siblings.map((t) => t.id);
-      [ids[from], ids[to]] = [ids[to], ids[from]];
+      const current = await tx.track.findMany({
+        where: { setlistId: sid.value, setlist: { userId } },
+        select: { id: true },
+      });
+      if (current.length !== ids.length || current.some((t) => !ids.includes(t.id))) {
+        throw new UserError("This setlist changed. Reload the page and try again.");
+      }
       for (let i = 0; i < ids.length; i++) {
         await tx.track.update({ where: { id: ids[i] }, data: { order: i } });
       }

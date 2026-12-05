@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Hand, LoaderCircle, Maximize2, Minus, Mic2, Pencil, Plus, RefreshCw, Play, Save, Square, Trash2, Volume2, VolumeX } from "lucide-react";
 import { BeatBars } from "@/components/app/BeatBars";
+import { CueBadge } from "@/components/app/CueBadge";
 import { ConfirmDialog } from "@/components/app/PageBits";
 import { PlaySetlistPanel } from "@/components/app/PlaySetlistPanel";
 import { SongDialog } from "@/components/app/SongDialog";
@@ -69,8 +70,8 @@ export function PlayView() {
       <section className="flex min-w-0 flex-col gap-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="eyebrow truncate">{setlist && index >= 0 ? `${setlist.name} · ${index + 1} of ${setlist.tracks.length}` : setlist ? setlist.name : "Free Tempo"}</div>
-            <div className="mt-1 flex min-w-0 items-center gap-1">
+            {setlist && <div className="eyebrow truncate">{index >= 0 ? `${setlist.name} · ${index + 1} of ${setlist.tracks.length}` : setlist.name}</div>}
+            <div className={cn("flex min-w-0 items-center gap-1", setlist && "mt-1")}>
               <h1 className="min-w-0 truncate text-2xl font-bold md:text-4xl">{track?.title ?? (setlist ? "No song selected" : "Free Tempo")}</h1>
               {track && (
                 <>
@@ -83,21 +84,21 @@ export function PlayView() {
                 </>
               )}
             </div>
-            {track?.artist && <p className="truncate text-sm text-muted-foreground">{track.artist}</p>}
           </div>
-          <div
-            role="status"
-            className={cn(
-              "flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-xs font-bold",
-              p.playing ? "border-primary/40 bg-primary-soft text-primary" : "border-border text-muted-foreground",
-            )}
-          >
-            <span className={cn("size-2 rounded-full", p.playing ? "animate-pulse bg-primary" : "bg-muted-foreground/50")} />
-            {p.playing ? (p.muted ? "PLAYING · MUTED" : "PLAYING") : "STOPPED"}
+          <div className="flex shrink-0 flex-col items-end gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+            <CueBadge on={p.countIn} />
+            <div
+              role="status"
+              className={cn(
+                "flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-xs font-bold",
+                p.playing ? "border-primary/40 bg-primary-soft text-primary" : "border-border text-muted-foreground",
+              )}
+            >
+              <span className={cn("size-2 rounded-full", p.playing ? "animate-pulse bg-primary" : "bg-muted-foreground/50")} />
+              {p.playing ? (p.muted ? "PLAYING · MUTED" : "PLAYING") : "STOPPED"}
+            </div>
           </div>
         </div>
-
-        {track?.notes && <p className="rounded-lg border border-border bg-surface px-3 py-2 text-sm text-muted-foreground">{track.notes}</p>}
 
         <div className="panel flex flex-col items-center gap-5 p-4 sm:p-5 md:p-8">
           <div className="flex w-full items-center justify-between gap-2 sm:gap-3">
@@ -161,8 +162,8 @@ export function PlayView() {
           <div className="grid w-full grid-cols-3 gap-2 sm:gap-3">
             <Readout label="Bar" value={p.playing && p.position ? (counting ? "CUE" : String(p.position.bar)) : "—"} />
             <Readout label="Beat" value={p.playing && p.position ? String((unit === 8 ? p.position.slot : p.position.beat) + 1) : "—"} />
-            <div className="rounded-lg bg-surface-2 px-2 py-2 text-center">
-              <label htmlFor="time-signature" className="eyebrow">
+            <div className="rounded-lg bg-surface-2 px-1 py-2 text-center min-[360px]:px-2">
+              <label htmlFor="time-signature" className="eyebrow block max-[359px]:text-[0.55rem] max-[359px]:tracking-[0.04em] max-[259px]:text-[0.45rem]">
                 Time Signature
               </label>
               <Select
@@ -173,8 +174,8 @@ export function PlayView() {
                   const sig = parseSig(e.target.value);
                   if (sig) p.setTimeSignature(sig.beats, sig.unit);
                 }}
-                wrapperClassName="mx-auto w-24"
-                className="h-8 border-0 bg-transparent px-0 pr-5 text-center font-mono text-xl font-bold [text-align-last:center]"
+                wrapperClassName="mx-auto w-full max-w-24"
+                className="h-8 min-w-0 border-0 bg-transparent px-0 pr-5 text-center font-mono text-lg font-bold [text-align-last:center] sm:text-xl"
                 chevronClassName="right-0 size-3.5"
               >
                 {TIME_SIGNATURES.map((s) => (
@@ -316,7 +317,7 @@ export function PlayView() {
               <Mic2 className={cn("size-4", p.countIn ? "text-warning" : "text-muted-foreground")} />
               <span>
                 <span className="block font-semibold">Count-in cue</span>
-                <span className="text-xs text-muted-foreground">Two spoken bars before the click.</span>
+                <span className="text-xs text-muted-foreground">Spoken count-in before the click.</span>
               </span>
             </label>
             <Switch id="count-in" checked={p.countIn} disabled={p.playing} onCheckedChange={p.setCountIn} />

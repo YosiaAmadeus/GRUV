@@ -3,6 +3,7 @@ import { JetBrains_Mono, Manrope, Space_Grotesk } from "next/font/google";
 import "./globals.css";
 import NextAuthProvider from "../components/providers/NextAuthProvider";
 import { AppShell } from "@/components/app/AppShell";
+import { InstallPrompt } from "@/components/app/InstallPrompt";
 import { MetronomeController } from "@/components/app/MetronomeController";
 import { Toaster } from "@/components/ui/Toaster";
 
@@ -39,6 +40,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <NextAuthProvider>
           <MetronomeController />
           <AppShell>{children}</AppShell>
+          <InstallPrompt />
           <Toaster />
         </NextAuthProvider>
       </body>

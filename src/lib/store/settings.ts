@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { clampBpm, isSoundKit, isSubdivision, isSupportedSig, type BeatUnit, type SoundKit, type Subdivision } from "@/lib/music";
+import { clampBpm, isSubdivision, isSupportedSig, type BeatUnit, type Subdivision } from "@/lib/music";
 
 export interface SettingsValues {
   /** Used for free tempo (after leaving a setlist) and as defaults for new songs. */
@@ -8,11 +8,14 @@ export interface SettingsValues {
   defaultBeats: number;
   defaultBeatUnit: BeatUnit;
   defaultSubdivision: Subdivision;
-  defaultSound: SoundKit;
-  /** Spoken "intro, 2, 1 2 3 4" during the count-in; off = clicks only. */
-  countInVoice: boolean;
+  /** Count-in cue (spoken count-in before the click) for Free Tempo and as the starting point for new songs. */
+  defaultCountIn: boolean;
+  /** How many bars the count-in lasts. One bar just counts every beat; two bars start with a half-time "intro" bar. */
+  countInBars: 1 | 2;
   stageHighContrast: boolean;
   stageShowNext: boolean;
+  /** Stage: the Exit button has to be held for a moment, so a stray touch can't leave the stage. */
+  stageHoldToExit: boolean;
   /** Keep the screen awake while playing and on the stage screen. */
   wakeLock: boolean;
 }
@@ -22,10 +25,11 @@ export const DEFAULT_SETTINGS: SettingsValues = {
   defaultBeats: 4,
   defaultBeatUnit: 4,
   defaultSubdivision: 1,
-  defaultSound: "digital",
-  countInVoice: true,
+  defaultCountIn: false,
+  countInBars: 2,
   stageHighContrast: true,
   stageShowNext: true,
+  stageHoldToExit: true,
   wakeLock: true,
 };
 
@@ -44,8 +48,8 @@ function sanitize(raw: unknown): Partial<SettingsValues> {
     out.defaultBeatUnit = r.defaultBeatUnit;
   }
   if (isSubdivision(r.defaultSubdivision)) out.defaultSubdivision = r.defaultSubdivision;
-  if (isSoundKit(r.defaultSound)) out.defaultSound = r.defaultSound;
-  for (const key of ["countInVoice", "stageHighContrast", "stageShowNext", "wakeLock"] as const) {
+  if (r.countInBars === 1 || r.countInBars === 2) out.countInBars = r.countInBars;
+  for (const key of ["defaultCountIn", "stageHighContrast", "stageShowNext", "stageHoldToExit", "wakeLock"] as const) {
     if (typeof r[key] === "boolean") out[key] = r[key] as boolean;
   }
   return out;
@@ -68,10 +72,11 @@ export const useSettings = create<SettingsState>()(
         defaultBeats: s.defaultBeats,
         defaultBeatUnit: s.defaultBeatUnit,
         defaultSubdivision: s.defaultSubdivision,
-        defaultSound: s.defaultSound,
-        countInVoice: s.countInVoice,
+        defaultCountIn: s.defaultCountIn,
+        countInBars: s.countInBars,
         stageHighContrast: s.stageHighContrast,
         stageShowNext: s.stageShowNext,
+        stageHoldToExit: s.stageHoldToExit,
         wakeLock: s.wakeLock,
       }),
       merge: (persisted, current) => ({ ...current, ...sanitize(persisted) }),

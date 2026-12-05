@@ -4,18 +4,16 @@ import { useId, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { Field, Input, Textarea } from "@/components/ui/Field";
+import { Field, Input } from "@/components/ui/Field";
 import { Select } from "@/components/ui/Select";
 import { Switch } from "@/components/ui/Switch";
 import {
   MAX_BPM,
   MIN_BPM,
   TIME_SIGNATURES,
-  formatDuration,
-  parseDuration,
+  coerceSubdivision,
   parseSig,
   sigLabel,
-  coerceSubdivision,
   subdivisionName,
   subdivisionsFor,
 } from "@/lib/music";
@@ -26,39 +24,44 @@ import { LIMITS, parseTrackInput, type TrackInput } from "@/lib/validation";
 
 interface FormState {
   title: string;
-  artist: string;
   bpm: string;
   sig: string;
   subdivision: number;
   countIn: boolean;
-  duration: string;
-  notes: string;
+  /** Duration is two separate fields, so there is never any doubt which digits are minutes and which are seconds. */
+  minutes: string;
+  seconds: string;
 }
 
 function fromTrack(track: Track): FormState {
+  const total = track.durationSec ?? 0;
   return {
     title: track.title,
-    artist: track.artist ?? "",
     bpm: String(track.bpm),
     sig: sigLabel(track.timeSignature, track.beatUnit),
     subdivision: track.subdivision,
     countIn: track.countIn,
-    duration: formatDuration(track.durationSec),
-    notes: track.notes ?? "",
+    minutes: total > 0 ? String(Math.floor(total / 60)) : "",
+    seconds: total > 0 ? String(total % 60).padStart(2, "0") : "",
   };
+}
+
+/** Digits only, at most two, and never above `max`. A value that can't be right is simply not accepted. */
+function digitsUpTo(raw: string, max: number): string | null {
+  const digits = raw.replace(/\D/g, "").slice(0, 2);
+  return digits === "" || Number(digits) <= max ? digits : null;
 }
 
 function fromDefaults(): FormState {
   const d = useSettings.getState();
   return {
     title: "",
-    artist: "",
     bpm: String(d.defaultBpm),
     sig: sigLabel(d.defaultBeats, d.defaultBeatUnit),
     subdivision: coerceSubdivision(d.defaultSubdivision, d.defaultBeatUnit),
-    countIn: false,
-    duration: "",
-    notes: "",
+    countIn: d.defaultCountIn,
+    minutes: "",
+    seconds: "",
   };
 }
 
@@ -111,18 +114,15 @@ function SongForm({
     e.preventDefault();
     if (saving) return;
     const sig = parseSig(form.sig);
-    const duration = parseDuration(form.duration);
-    if (Number.isNaN(duration)) return setError("Duration should look like 3:58 (or seconds).");
+    const totalSeconds = (Number(form.minutes) || 0) * 60 + (Number(form.seconds) || 0);
     const parsed = parseTrackInput({
       title: form.title,
-      artist: form.artist,
       bpm: /^\d+$/.test(form.bpm.trim()) ? Number(form.bpm) : NaN,
       timeSignature: sig?.beats,
       beatUnit: sig?.unit,
       subdivision: form.subdivision,
       countIn: form.countIn,
-      durationSec: duration,
-      notes: form.notes,
+      durationSec: totalSeconds > 0 ? totalSeconds : null,
     });
     if (!parsed.ok) return setError(parsed.error);
     setError(null);
@@ -137,16 +137,16 @@ function SongForm({
       <Field label="Title" htmlFor={`${uid}-title`}>
         <Input id={`${uid}-title`} autoFocus value={form.title} maxLength={LIMITS.titleMax} onChange={(e) => set("title", e.target.value)} placeholder="Song title" />
       </Field>
-      <Field label="Artist (optional)" htmlFor={`${uid}-artist`}>
-        <Input id={`${uid}-artist`} value={form.artist} maxLength={LIMITS.artistMax} onChange={(e) => set("artist", e.target.value)} placeholder="Artist or band" />
-      </Field>
 
       <div className="grid grid-cols-2 gap-3">
         <Field label={`BPM (${MIN_BPM}–${MAX_BPM})`} htmlFor={`${uid}-bpm`}>
           <Input id={`${uid}-bpm`} inputMode="numeric" value={form.bpm} onChange={(e) => set("bpm", e.target.value.replace(/\D/g, "").slice(0, 3))} />
         </Field>
         <Field label="Time Signature" htmlFor={`${uid}-sig`}>
-          <Select id={`${uid}-sig`} className="h-11" value={form.sig}
+          <Select
+            id={`${uid}-sig`}
+            className="h-11"
+            value={form.sig}
             onChange={(e) => {
               const next = parseSig(e.target.value);
               setForm((f) => {
@@ -171,22 +171,57 @@ function SongForm({
             ))}
           </Select>
         </Field>
-        <Field label="Length (optional)" htmlFor={`${uid}-dur`}>
-          <Input id={`${uid}-dur`} value={form.duration} onChange={(e) => set("duration", e.target.value)} placeholder="3:58" inputMode="numeric" />
-        </Field>
+        <div role="group" aria-labelledby={`${uid}-dur`} className="flex flex-col gap-1.5">
+          <span id={`${uid}-dur`} className="eyebrow">
+            Duration (optional)
+          </span>
+          {/* Minutes (0-60) and seconds (0-59) are separate, digit-only fields; a value that can't be right is never accepted. */}
+          <div className="flex items-center gap-1.5">
+            <Input
+              aria-label="Minutes"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="min"
+              maxLength={2}
+              value={form.minutes}
+              className="min-w-0 px-2 text-center"
+              onChange={(e) => {
+                const next = digitsUpTo(e.target.value, 60);
+                if (next === null) return;
+                // 60:00 is the longest song, so nothing can follow 60 minutes.
+                setForm((f) => ({ ...f, minutes: next, seconds: Number(next) >= 60 ? "" : f.seconds }));
+              }}
+              onBlur={() => form.minutes !== "" && set("minutes", String(Number(form.minutes)))}
+            />
+            <span aria-hidden className="font-mono text-lg font-bold text-muted-foreground">
+              :
+            </span>
+            <Input
+              aria-label="Seconds"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="sec"
+              maxLength={2}
+              value={form.seconds}
+              className="min-w-0 px-2 text-center"
+              onChange={(e) => {
+                const next = digitsUpTo(e.target.value, 59);
+                if (next === null || (Number(form.minutes) >= 60 && Number(next) > 0)) return;
+                set("seconds", next);
+              }}
+              onBlur={() => form.seconds.length === 1 && set("seconds", `0${form.seconds}`)}
+            />
+          </div>
+        </div>
       </div>
 
       <div className="flex items-center justify-between gap-4 rounded-lg bg-surface-2 px-3 py-2.5">
         <label htmlFor={`${uid}-cue`} className="text-sm">
           <span className="block font-semibold">Count-in cue</span>
-          <span className="text-xs text-muted-foreground">Two spoken bars before the click starts.</span>
+          <span className="text-xs text-muted-foreground">Spoken count-in before the click starts.</span>
         </label>
         <Switch id={`${uid}-cue`} checked={form.countIn} onCheckedChange={(v) => set("countIn", v)} />
       </div>
-
-      <Field label="Notes (optional)" htmlFor={`${uid}-notes`}>
-        <Textarea id={`${uid}-notes`} value={form.notes} maxLength={LIMITS.notesMax} onChange={(e) => set("notes", e.target.value)} placeholder="Feel, dynamics, cues…" rows={3} />
-      </Field>
 
       {error && (
         <p role="alert" className="text-sm text-stop">
@@ -194,18 +229,13 @@ function SongForm({
         </p>
       )}
 
-      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <Button variant="ghost" size="sm" onClick={() => setForm((f) => fromPlayer(f))} className="self-start sm:self-auto">
-          Use current player settings
+      <div className="flex gap-2 sm:justify-end">
+        <Button variant="surface" size="lg" className="flex-1 sm:flex-none" onClick={onClose}>
+          Cancel
         </Button>
-        <div className="flex gap-2">
-          <Button variant="surface" size="lg" className="flex-1 sm:flex-none" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="submit" size="lg" className="flex-1 sm:flex-none" disabled={saving || !form.title.trim()}>
-            {saving ? <LoaderCircle className="animate-spin" /> : track ? "Save" : "Add song"}
-          </Button>
-        </div>
+        <Button type="submit" size="lg" className="flex-1 sm:flex-none" disabled={saving || !form.title.trim()}>
+          {saving ? <LoaderCircle className="animate-spin" /> : track ? "Save" : "Add song"}
+        </Button>
       </div>
     </form>
   );

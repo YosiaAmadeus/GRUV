@@ -20,7 +20,7 @@ export function PlaySetlistPanel({ onSaveNew, saveNewDisabled }: { onSaveNew?: (
   const currentTrackId = usePlayer((s) => s.currentTrackId);
   const selectSetlist = usePlayer((s) => s.selectSetlist);
   const exitSetlist = usePlayer((s) => s.exitSetlist);
-  const loadTrack = usePlayer((s) => s.loadTrack);
+  const switchTrack = usePlayer((s) => s.switchTrack);
   const step = usePlayer((s) => s.step);
   const { setlist } = useCurrentTrack();
 
@@ -37,7 +37,7 @@ export function PlaySetlistPanel({ onSaveNew, saveNewDisabled }: { onSaveNew?: (
   } else if (status === "unauthenticated") {
     body = (
       <div className="flex flex-col items-start gap-3 text-sm text-muted-foreground">
-        <p>Sign in to load your setlists. The metronome works without an account.</p>
+        <p>Sign in to load your setlists. Without signing in, you can only use Free Tempo.</p>
         <Button variant="surface" onClick={() => signIn("google")}>
           <LogIn /> Sign in
         </Button>
@@ -88,7 +88,7 @@ export function PlaySetlistPanel({ onSaveNew, saveNewDisabled }: { onSaveNew?: (
             <li key={t.id}>
               <button
                 type="button"
-                onClick={() => loadTrack(setlist.id, t.id)}
+                onClick={() => switchTrack(setlist.id, t.id)}
                 aria-current={active ? "true" : undefined}
                 className={cn("flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left touch-manipulation", active ? "bg-primary-soft" : "hover:bg-surface-2")}
               >
@@ -108,7 +108,7 @@ export function PlaySetlistPanel({ onSaveNew, saveNewDisabled }: { onSaveNew?: (
   }
 
   return (
-    <aside className="panel h-fit min-w-0 p-4 lg:sticky lg:top-8">
+    <aside className="panel h-fit min-w-0 p-4 lg:sticky lg:top-8 lg:max-h-[calc(100dvh-4rem)] lg:overflow-y-auto">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="eyebrow">Setlist</div>

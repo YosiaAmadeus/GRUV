@@ -59,6 +59,11 @@ interface PlayerState extends PlayerValues {
 
   /** Load a song from a setlist and apply its tempo, meter, subdivision and count-in. */
   loadTrack: (setlistId: string, trackId: string) => void;
+  /**
+   * Jump to another song. While playing, the song starts over from bar 1 with the new settings,
+   * and its count-in plays first when its CUE is on. Does nothing for the song already loaded.
+   */
+  switchTrack: (setlistId: string, trackId: string) => void;
   /** Select a setlist and load its first song (or just select it when empty). */
   selectSetlist: (setlistId: string) => void;
   step: (direction: -1 | 1) => void;
@@ -195,11 +200,17 @@ export const usePlayer = create<PlayerState>()(
         const hint = findSetlist(setlistId)?.tracks.findIndex((t) => t.id === trackId) ?? 0;
         set({ activeSetlistId: setlistId, currentTrackId: trackId, trackIndexHint: Math.max(0, hint) });
       },
+      switchTrack: (setlistId, trackId) => {
+        const { activeSetlistId, currentTrackId } = get();
+        if (activeSetlistId === setlistId && currentTrackId === trackId) return;
+        get().loadTrack(setlistId, trackId);
+        if (get().currentTrackId === trackId && get().playing) engine().restart();
+      },
       selectSetlist: (setlistId) => {
         const setlist = findSetlist(setlistId);
         if (!setlist) return;
         const first = setlist.tracks[0];
-        if (first) get().loadTrack(setlist.id, first.id);
+        if (first) get().switchTrack(setlist.id, first.id);
         else set({ activeSetlistId: setlist.id, currentTrackId: null });
       },
       step: (direction) => {
@@ -212,7 +223,7 @@ export const usePlayer = create<PlayerState>()(
         const index = setlist.tracks.findIndex((t) => t.id === currentTrackId);
         const from = index < 0 ? (direction > 0 ? -1 : 0) : index;
         const next = setlist.tracks[(from + direction + count) % count];
-        get().loadTrack(setlist.id, next.id);
+        get().switchTrack(setlist.id, next.id);
       },
       exitSetlist: () => {
         const d = useSettings.getState();
@@ -221,7 +232,7 @@ export const usePlayer = create<PlayerState>()(
         s.setBpm(d.defaultBpm);
         s.setTimeSignature(d.defaultBeats, d.defaultBeatUnit);
         s.setSubdivision(d.defaultSubdivision);
-        s.setCountIn(false);
+        s.setCountIn(d.defaultCountIn);
       },
       reconcile: (setlists) => {
         const { activeSetlistId, currentTrackId, playing } = get();

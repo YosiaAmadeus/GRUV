@@ -2,14 +2,14 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { ArrowDown, ArrowUp, Copy, ListMusic, LoaderCircle, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Copy, ListMusic, LoaderCircle, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { ConfirmDialog, LibraryGate, PageHeader } from "@/components/app/PageBits";
 import { SongDialog } from "@/components/app/SongDialog";
+import { SortableTrackList } from "@/components/app/SortableTrackList";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Field";
 import { cn } from "@/lib/cn";
-import { formatDuration, sigLabel } from "@/lib/music";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
 import type { Track } from "@/lib/types";
@@ -143,33 +143,13 @@ function Content() {
               {selected.tracks.length === 0 ? (
                 <p className="mt-6 rounded-lg bg-surface-2 px-4 py-6 text-center text-sm text-muted-foreground">No songs yet. Add your first one.</p>
               ) : (
-                <ol className="mt-4 flex flex-col gap-1">
-                  {selected.tracks.map((t, i) => (
-                    <li key={t.id} className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-surface-2">
-                      <span className="w-6 text-center font-mono text-xs text-muted-foreground">{i + 1}</span>
-                      <button type="button" onClick={() => playSetlist(selected.id, t.id)} className="min-w-0 flex-1 rounded-md text-left touch-manipulation" aria-label={`Play ${t.title}`}>
-                        <span className="block truncate text-sm font-semibold">{t.title}</span>
-                        <span className="block truncate font-mono text-xs text-muted-foreground">
-                          {[t.artist, `${t.bpm} BPM`, sigLabel(t.timeSignature, t.beatUnit), formatDuration(t.durationSec)].filter(Boolean).join(" · ")}
-                        </span>
-                      </button>
-                      <div className="flex shrink-0 items-center">
-                        <Button variant="ghost" size="icon" aria-label={`Move ${t.title} up`} disabled={i === 0 || lib.pending} onClick={() => void lib.moveTrack(t.id, -1)}>
-                          <ArrowUp />
-                        </Button>
-                        <Button variant="ghost" size="icon" aria-label={`Move ${t.title} down`} disabled={i === selected.tracks.length - 1 || lib.pending} onClick={() => void lib.moveTrack(t.id, 1)}>
-                          <ArrowDown />
-                        </Button>
-                        <Button variant="ghost" size="icon" aria-label={`Edit ${t.title}`} onClick={() => setSongDialog({ track: t })}>
-                          <Pencil />
-                        </Button>
-                        <Button variant="ghost" size="icon" aria-label={`Delete ${t.title}`} className="text-stop" onClick={() => setToDelete({ kind: "track", id: t.id, label: t.title })}>
-                          <Trash2 />
-                        </Button>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
+                <SortableTrackList
+                  tracks={selected.tracks}
+                  onReorder={(ids) => void lib.reorderTracks(selected.id, ids)}
+                  onPlay={(t) => playSetlist(selected.id, t.id)}
+                  onEdit={(t) => setSongDialog({ track: t })}
+                  onDelete={(t) => setToDelete({ kind: "track", id: t.id, label: t.title })}
+                />
               )}
 
               <Button className="mt-4 w-full" variant="surface" size="lg" disabled={atTrackLimit || lib.pending} onClick={() => setSongDialog({ track: null })}>

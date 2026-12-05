@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { getEngine } from "@/lib/audio/engine";
+import { useInstall, type BeforeInstallPromptEvent } from "@/lib/store/install";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
 import { useSettings } from "@/lib/store/settings";
@@ -28,21 +29,57 @@ export function MetronomeController() {
         const settings = useSettings.getState();
         const player = usePlayer.getState();
         if (!player.activeSetlistId) {
-          // Fresh start in free tempo: use the user's defaults.
-          player.setBpm(player.bpm === 120 ? settings.defaultBpm : player.bpm);
+          // Free Tempo always starts from the user's defaults.
+          player.setBpm(settings.defaultBpm);
+          player.setTimeSignature(settings.defaultBeats, settings.defaultBeatUnit);
+          player.setSubdivision(settings.defaultSubdivision);
+          player.setCountIn(settings.defaultCountIn);
         }
-        getEngine().setCountInVoice(settings.countInVoice);
+        getEngine().setCountInBars(settings.countInBars);
         player.syncEngine();
       });
     });
   }, []);
 
-  useEffect(() => getEngine().subscribe((position) => usePlayer.setState({ position })), []);
+  // The count-in length lives in Settings but is played by the engine.
+  useEffect(
+    () =>
+      useSettings.subscribe((s, prev) => {
+        if (s.countInBars !== prev.countInBars) getEngine().setCountInBars(s.countInBars);
+      }),
+    [],
+  );
 
+  // Remember the browser's "install this app" offer, which arrives long before the Settings page is opened.
   useEffect(() => {
-    const unsubscribe = useSettings.subscribe((s) => getEngine().setCountInVoice(s.countInVoice));
-    return unsubscribe;
+    const onPrompt = (e: Event) => {
+      e.preventDefault(); // keep it for our own Install button instead of the browser's mini-bar
+      useInstall.getState().setPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => useInstall.getState().markInstalled();
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
   }, []);
+
+  // Changing a default in Settings shows up right away in Free Tempo (never under a loaded song or while playing).
+  useEffect(
+    () =>
+      useSettings.subscribe((s, prev) => {
+        const p = usePlayer.getState();
+        if (p.activeSetlistId || p.playing) return;
+        if (s.defaultBpm !== prev.defaultBpm) p.setBpm(s.defaultBpm);
+        if (s.defaultBeats !== prev.defaultBeats || s.defaultBeatUnit !== prev.defaultBeatUnit) p.setTimeSignature(s.defaultBeats, s.defaultBeatUnit);
+        if (s.defaultSubdivision !== prev.defaultSubdivision) p.setSubdivision(s.defaultSubdivision);
+        if (s.defaultCountIn !== prev.defaultCountIn) p.setCountIn(s.defaultCountIn);
+      }),
+    [],
+  );
+
+  useEffect(() => getEngine().subscribe((position) => usePlayer.setState({ position })), []);
 
   // NextAuth redirects failed sign-ins to /?error=...; say what happened, then clean the URL.
   useEffect(() => {

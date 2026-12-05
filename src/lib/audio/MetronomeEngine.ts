@@ -90,7 +90,8 @@ export class MetronomeEngine {
   private subdivision = 1;
   private soundType: SoundKit = "digital";
   private countInEnabled = false;
-  private countInVoice = true;
+  /** 1 = one bar that counts every beat; 2 = a half-time "intro" bar followed by a bar counting every beat. */
+  private countInBars: 1 | 2 = 2;
   private volume = 1;
   private muted = false;
 
@@ -145,6 +146,37 @@ export class MetronomeEngine {
     this.ensureContext();
   }
 
+  /**
+   * Play sample clicks (4/4 at 100 BPM, as many bars as the count-in length) with the current click sound,
+   * so the count-in setting can be heard from the Settings page. With `spoken` the count-in is spoken over
+   * the clicks; without it only the clicks play, which is what a song with the cue off sounds like.
+   * Respects mute. Returns how long it lasts in seconds, or 0 when it could not start (e.g. the metronome
+   * is playing). Call from a user gesture.
+   */
+  previewCountIn(spoken: boolean): number {
+    const ctx = this.ensureContext();
+    if (!ctx || this.playing) return 0;
+    if (ctx.state !== "running") void ctx.resume().catch(() => {});
+    const beat = 60 / 100;
+    const start = ctx.currentTime + 0.1;
+    const total = 4 * this.countInBars;
+    for (let i = 0; i < total; i++) {
+      // A one-bar count-in counts every beat, like the second bar of the two-bar version.
+      const bar = this.countInBars === 1 ? 2 : i < 4 ? 1 : 2;
+      const beatInBar = (i % 4) + 1;
+      const time = start + i * beat;
+      const { vocalKey } = countInWord(4, bar, beatInBar);
+      this.playSoundKit(time, true, beatInBar === 1, 1);
+      if (spoken && vocalKey) this.playVocalCount(time, vocalKey, bar === 1);
+    }
+    return total * beat + 0.6; // seconds until the last word has finished
+  }
+
+  /** Cut off a running preview: everything not yet heard is cancelled. */
+  stopPreview() {
+    if (this.ctx && !this.playing) this.cancelScheduledAfter(this.ctx.currentTime);
+  }
+
   /** Resume after the OS suspended/interrupted audio (phone call, app switch). */
   resume() {
     if (this.ctx && this.ctx.state !== "running") void this.ctx.resume().catch(() => {});
@@ -187,8 +219,8 @@ export class MetronomeEngine {
     this.countInEnabled = enabled;
   }
 
-  setCountInVoice(enabled: boolean) {
-    this.countInVoice = enabled;
+  setCountInBars(bars: number) {
+    if (bars === 1 || bars === 2) this.countInBars = bars;
   }
 
   setVolume(volume: number) {
@@ -208,6 +240,7 @@ export class MetronomeEngine {
     if (!ctx) return false;
     if (ctx.state !== "running") void ctx.resume().catch(() => {});
 
+    this.cancelScheduledAfter(ctx.currentTime); // drop a count-in preview that may still be sounding
     this.playing = true;
     this.currentBeat = 0;
     this.currentSub = 0;
@@ -235,6 +268,25 @@ export class MetronomeEngine {
     if (this.ctx) this.cancelScheduledAfter(this.ctx.currentTime);
     this.visualQueue = [];
     this.emit(null);
+  }
+
+  /**
+   * Start the current song over right now: bar 1, with the count-in first when it is enabled.
+   * Used when jumping to another song while the metronome is running, so a song with CUE on gets its count-in.
+   */
+  restart() {
+    const ctx = this.ctx;
+    if (!this.playing || !ctx) return;
+    const now = ctx.currentTime;
+    this.cancelScheduledAfter(now);
+    this.visualQueue = this.visualQueue.filter((e) => e.time <= now);
+    this.currentBeat = 0;
+    this.currentSub = 0;
+    this.currentBar = 1;
+    this.countingIn = this.countInEnabled;
+    this.countInBeatIndex = 0;
+    this.nextNoteTime = now + 0.05;
+    this.schedule();
   }
 
   /** Restart the bar at beat 1 right now (skips any remaining count-in). */
@@ -470,11 +522,13 @@ export class MetronomeEngine {
     if (this.stepForward()) this.currentBar++;
   }
 
-  /** Two-bar count-in. Vocals and on-screen words only on main beats; other clicks are ghost notes. */
+  /** Count-in (one or two bars). Vocals and on-screen words only on main beats; other clicks are ghost notes. */
   private scheduleCountInNote() {
     const beats = this.meter.beatLengths.length;
     const countBeat = this.countInBeatIndex % beats;
     const barNumber = Math.floor(this.countInBeatIndex / beats) + 1;
+    // A one-bar count-in counts every beat; the half-time "intro" bar only belongs to the two-bar version.
+    const wordBar = this.countInBars === 1 ? 2 : barNumber;
     const beatInBar = countBeat + 1;
     this.currentBeat = countBeat;
     this.clampPosition();
@@ -484,9 +538,9 @@ export class MetronomeEngine {
     const slot = Math.floor(this.meter.beatStarts[countBeat] + offsets[this.currentSub]);
 
     if (this.currentSub === 0) {
-      const { vocalKey, word } = countInWord(beats, barNumber, beatInBar);
+      const { vocalKey, word } = countInWord(beats, wordBar, beatInBar);
       this.playSoundKit(time, true, beatInBar === 1, 1);
-      if (vocalKey && this.countInVoice) this.playVocalCount(time, vocalKey, barNumber === 1);
+      if (vocalKey) this.playVocalCount(time, vocalKey, wordBar === 1);
       this.pushVisual({ time, beat: countBeat, sub: 0, slot, bar: barNumber, countIn: true, countText: word });
     } else {
       this.playSoundKit(time, false, false, 1);
@@ -494,7 +548,7 @@ export class MetronomeEngine {
 
     this.stepForward();
     if (this.currentSub === 0) this.countInBeatIndex++; // a whole beat is done
-    if (this.countInBeatIndex >= beats * 2) {
+    if (this.countInBeatIndex >= beats * this.countInBars) {
       this.countingIn = false;
       this.currentBeat = 0;
       this.currentSub = 0;

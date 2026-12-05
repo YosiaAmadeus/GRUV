@@ -22,7 +22,7 @@ function Content() {
   const rows = useMemo(() => {
     const all = lib.setlists.flatMap((s) => s.tracks.map((t) => ({ track: t, setlistId: s.id, setlistName: s.name })));
     const q = query.trim().toLowerCase();
-    const filtered = q ? all.filter((r) => `${r.track.title} ${r.track.artist ?? ""} ${r.setlistName}`.toLowerCase().includes(q)) : all;
+    const filtered = q ? all.filter((r) => `${r.track.title} ${r.setlistName}`.toLowerCase().includes(q)) : all;
     return filtered.sort((a, b) => a.track.title.localeCompare(b.track.title));
   }, [lib.setlists, query]);
 
@@ -38,7 +38,7 @@ function Content() {
     <>
       <div className="relative max-w-md">
         <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input aria-label="Search songs" className="pl-9" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search title, artist or setlist" />
+        <Input aria-label="Search songs" className="pl-9" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search title or setlist" />
       </div>
 
       {total === 0 ? (
@@ -51,7 +51,7 @@ function Content() {
             <li key={t.id} className="panel flex items-center gap-2 p-3">
               <button type="button" onClick={() => play(setlistId, t.id)} className="min-w-0 flex-1 rounded-md text-left touch-manipulation" aria-label={`Play ${t.title}`}>
                 <span className="block truncate font-semibold">{t.title}</span>
-                <span className="block truncate text-xs text-muted-foreground">{t.artist ? `${t.artist} · ` : ""}{setlistName}</span>
+                <span className="block truncate text-xs text-muted-foreground">{setlistName}</span>
                 <span className="font-mono text-xs text-muted-foreground">
                   {[`${t.bpm} BPM`, sigLabel(t.timeSignature, t.beatUnit), formatDuration(t.durationSec)].filter(Boolean).join(" · ")}
                 </span>

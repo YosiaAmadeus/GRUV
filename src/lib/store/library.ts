@@ -26,7 +26,8 @@ interface LibraryState {
   updateTrack: (trackId: string, input: TrackInput) => Promise<boolean>;
   updateTrackSettings: (trackId: string, settings: TrackSettingsInput) => Promise<boolean>;
   deleteTrack: (trackId: string) => Promise<boolean>;
-  moveTrack: (trackId: string, direction: -1 | 1) => Promise<boolean>;
+  /** Save a new song order. The list updates immediately; a failed save restores the server's order. */
+  reorderTracks: (setlistId: string, orderedIds: string[]) => Promise<boolean>;
 }
 
 let loadSeq = 0;
@@ -119,6 +120,23 @@ export const useLibrary = create<LibraryState>((set, get) => {
     updateTrackSettings: async (trackId, settings) =>
       !!(await mutate(() => actions.updateTrackSettings(trackId, settings), "Song updated")),
     deleteTrack: async (trackId) => !!(await mutate(() => actions.deleteTrack(trackId), "Song deleted")),
-    moveTrack: async (trackId, direction) => !!(await mutate(() => actions.moveTrack(trackId, direction))),
+    reorderTracks: async (setlistId, orderedIds) => {
+      const setlist = get().setlists.find((s) => s.id === setlistId);
+      if (!setlist) return false;
+      const byId = new Map(setlist.tracks.map((t) => [t.id, t]));
+      const tracks = orderedIds.map((id, order) => ({ ...byId.get(id)!, order })).filter((t) => t.id);
+      if (tracks.length !== setlist.tracks.length) return false;
+      set({ setlists: get().setlists.map((s) => (s.id === setlistId ? { ...s, tracks } : s)) });
+      writeCache(get().setlists);
+      try {
+        const res = await actions.reorderTracks(setlistId, orderedIds);
+        if (res.ok) return true;
+        toast.error(res.error);
+      } catch {
+        toast.error("Couldn't save the new order. Check your connection and try again.");
+      }
+      await get().load(); // put the real order back
+      return false;
+    },
   };
 });

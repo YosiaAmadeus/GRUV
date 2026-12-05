@@ -8,8 +8,6 @@ export const LIMITS = {
   tracksPerSetlist: 15,
   setlistNameMax: 60,
   titleMax: 100,
-  artistMax: 100,
-  notesMax: 500,
   durationMaxSec: 60 * 60,
 } as const;
 
@@ -17,14 +15,12 @@ export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export interface TrackInput {
   title: string;
-  artist: string | null;
   bpm: number;
   timeSignature: number;
   beatUnit: number;
   subdivision: number;
   countIn: boolean;
   durationSec: number | null;
-  notes: string | null;
 }
 
 function cleanText(value: unknown): string {
@@ -50,9 +46,6 @@ export function parseTrackInput(raw: unknown): Parsed<TrackInput> {
   const title = cleanText(r.title);
   if (!title) return { ok: false, error: "Song title can't be empty." };
   if (title.length > LIMITS.titleMax) return { ok: false, error: `Song title is too long (max ${LIMITS.titleMax}).` };
-
-  const artistText = cleanText(r.artist);
-  if (artistText.length > LIMITS.artistMax) return { ok: false, error: `Artist is too long (max ${LIMITS.artistMax}).` };
 
   const bpm = r.bpm;
   if (typeof bpm !== "number" || !Number.isInteger(bpm) || bpm < MIN_BPM || bpm > MAX_BPM) {
@@ -83,21 +76,16 @@ export function parseTrackInput(raw: unknown): Parsed<TrackInput> {
     durationSec = d === 0 ? null : d;
   }
 
-  const notesText = typeof r.notes === "string" ? r.notes.trim() : "";
-  if (notesText.length > LIMITS.notesMax) return { ok: false, error: `Notes are too long (max ${LIMITS.notesMax}).` };
-
   return {
     ok: true,
     value: {
       title,
-      artist: artistText || null,
       bpm,
       timeSignature,
       beatUnit,
       subdivision,
       countIn,
       durationSec,
-      notes: notesText || null,
     },
   };
 }

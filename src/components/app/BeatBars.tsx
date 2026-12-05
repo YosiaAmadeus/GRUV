@@ -42,10 +42,10 @@ export function BeatBars({
               "min-w-0 flex-1 rounded-lg border transition-[background-color,box-shadow] duration-75",
               size === "lg" ? "max-w-32" : "max-w-20",
               first
-                ? size === "lg" ? "h-24 sm:h-32 [@media(max-height:520px)]:h-12" : "h-16"
+                ? size === "lg" ? "h-[clamp(2.5rem,16vh,8rem)]" : "h-16"
                 : accent
-                  ? size === "lg" ? "h-20 sm:h-24 [@media(max-height:520px)]:h-9" : "h-12"
-                  : size === "lg" ? "h-14 sm:h-20 [@media(max-height:520px)]:h-7" : "h-10",
+                  ? size === "lg" ? "h-[clamp(2rem,12vh,6rem)]" : "h-12"
+                  : size === "lg" ? "h-[clamp(1.5rem,9vh,5rem)]" : "h-10",
               active
                 ? first
                   ? "glow border-primary bg-primary"
