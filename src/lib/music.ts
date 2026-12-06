@@ -1,5 +1,7 @@
 // Shared musical constants and helpers (safe to import on client and server).
 
+import { SAMPLE_KITS } from "./soundSamples";
+
 export const MIN_BPM = 30;
 export const MAX_BPM = 300;
 
@@ -8,16 +10,15 @@ export function clampBpm(value: number): number {
   return Math.min(MAX_BPM, Math.max(MIN_BPM, Math.round(value)));
 }
 
-export type SoundKit = "digital" | "woodblock" | "hihat" | "shaker" | "techno";
+export type SynthKit = "digital";
+/** A synth kit, or a sample kit id from soundSamples.ts (files in public/sounds/kits). */
+export type SoundKit = SynthKit | (string & {});
 
+/** Every click sound in one list, sorted by name. The synth kits are built to cut through a loud band mix (sharp attack, energy around 1-4 kHz). */
 export const SOUND_KITS: { id: SoundKit; label: string }[] = [
-  // Built to cut through a loud band mix (sharp attack, energy around 1-4 kHz).
   { id: "digital", label: "Digital Click" },
-  { id: "woodblock", label: "Woodblock" },
-  { id: "hihat", label: "Hi-Hat" },
-  { id: "shaker", label: "Shaker" },
-  { id: "techno", label: "Techno" },
-];
+  ...SAMPLE_KITS.map(({ id, label }) => ({ id, label })),
+].sort((x, y) => x.label.localeCompare(y.label, "en", { sensitivity: "base" }));
 
 export function isSoundKit(value: unknown): value is SoundKit {
   return typeof value === "string" && SOUND_KITS.some((k) => k.id === value);

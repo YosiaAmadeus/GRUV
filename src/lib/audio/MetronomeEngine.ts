@@ -1,4 +1,5 @@
 import { beatClickOffsets, meterInfo, type MeterInfo, type SoundKit } from "../music";
+import { SAMPLE_KITS } from "../soundSamples";
 
 /** What the UI shows for one scheduled note, delivered when the note is actually heard. */
 export interface TickEvent {
@@ -77,10 +78,13 @@ function countInWord(beats: number, bar: number, beatInBar: number): { vocalKey:
 
 export class MetronomeEngine {
   private ctx: AudioContext | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
+  /** Entry node of the master chain (low shelf, then compressor). Every sound connects here. */
+  private compressor: AudioNode | null = null;
   private master: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private vocalBuffers: Record<string, AudioBuffer> = {};
+  /** Sample kits, loaded the first time they are chosen. Key = "<kit>-low" or "<kit>-high"; null while loading/failed. */
+  private kitBuffers: Record<string, AudioBuffer | null> = {};
 
   // Settings
   private bpm = 120;
@@ -213,6 +217,49 @@ export class MetronomeEngine {
 
   setSoundType(type: SoundKit) {
     this.soundType = type;
+    if (this.sampleKit(type)) void this.loadKit(type);
+  }
+
+  private async loadKit(kit: string) {
+    const ctx = this.ctx;
+    if (!ctx) return; // ensureContext() calls this again once the context exists
+    await Promise.all(
+      (["low", "high"] as const).map(async (part) => {
+        const key = `${kit}-${part}`;
+        if (key in this.kitBuffers) return;
+        this.kitBuffers[key] = null;
+        try {
+          const res = await fetch(`/sounds/kits/${key}.wav`);
+          if (res.ok) this.kitBuffers[key] = await ctx.decodeAudioData(await res.arrayBuffer());
+          else delete this.kitBuffers[key];
+        } catch {
+          delete this.kitBuffers[key];
+        }
+      }),
+    );
+  }
+
+  private sampleKit(id: string) {
+    return SAMPLE_KITS.find((k) => k.id === id);
+  }
+
+  /**
+   * Sample kits play the original file untouched: the "high" file on the downbeat, "low" on the other beats,
+   * "low" a bit softer on subdivisions. They skip the low shelf and the compressor (those are tuned for the
+   * synth kits) and go straight to the master volume. `gain` only evens out loudness between kits.
+   */
+  private playSampleKit(time: number, kit: { id: string; high: number; low: number }, tier1: boolean, tier2: boolean) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const buffer = this.kitBuffers[`${kit.id}-${tier1 ? "high" : "low"}`];
+    if (!buffer) return; // still loading: skip this click rather than playing the wrong sound
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const gain = ctx.createGain();
+    gain.gain.value = tier1 ? kit.high : tier2 ? kit.low : kit.low * 0.82;
+    source.connect(gain).connect(this.master);
+    source.start(time);
+    this.track(source, time);
   }
 
   setCountIn(enabled: boolean) {
@@ -326,6 +373,12 @@ export class MetronomeEngine {
 
     const ctx = new AudioContextClass({ latencyHint: "interactive" });
 
+    // Low shelf in front of the compressor gives every kit weight, so the click does not sound thin.
+    const shelf = ctx.createBiquadFilter();
+    shelf.type = "lowshelf";
+    shelf.frequency.setValueAtTime(220, ctx.currentTime);
+    shelf.gain.setValueAtTime(5, ctx.currentTime);
+
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.setValueAtTime(-5, ctx.currentTime);
     compressor.knee.setValueAtTime(12, ctx.currentTime);
@@ -335,6 +388,7 @@ export class MetronomeEngine {
 
     const master = ctx.createGain();
     master.gain.value = this.muted ? 0 : this.volume;
+    shelf.connect(compressor);
     compressor.connect(master);
     master.connect(ctx.destination);
 
@@ -344,10 +398,11 @@ export class MetronomeEngine {
     };
 
     this.ctx = ctx;
-    this.compressor = compressor;
+    this.compressor = shelf; // entry of the master chain: shelf -> compressor -> master
     this.master = master;
     this.createNoiseBuffer();
     void this.loadVocalSamples();
+    if (this.sampleKit(this.soundType)) void this.loadKit(this.soundType);
 
     // Fill a longer buffer right before the page goes to the background.
     document.addEventListener("visibilitychange", () => {
@@ -643,6 +698,23 @@ export class MetronomeEngine {
     this.track(osc, time);
   }
 
+  /** Low "body" of a click: a sine whose pitch drops fast, like a small drum. Gives weight under the bright top. */
+  private addThump(time: number, out: AudioNode, fromHz: number, toHz: number, peak: number, decay: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const osc = ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(fromHz, time);
+    osc.frequency.exponentialRampToValueAtTime(toHz, time + 0.035);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(peak, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + decay);
+    osc.connect(g).connect(out);
+    osc.start(time);
+    osc.stop(time + decay + 0.02);
+    this.track(osc, time);
+  }
+
   /** 3-tier dynamics: tier 1 = downbeat, tier 2 = other beats, tier 3 = subdivisions (ghost notes). */
   private playSoundKit(time: number, isMain: boolean, isFirst: boolean, level: number) {
     const ctx = this.ctx;
@@ -659,96 +731,20 @@ export class MetronomeEngine {
       out = scale;
     }
 
+    const sample = this.sampleKit(this.soundType);
+    if (sample) {
+      this.playSampleKit(time, sample, tier1, tier2);
+      return;
+    }
+
     const gain = ctx.createGain();
 
     switch (this.soundType) {
-      case "woodblock": {
-        const osc = ctx.createOscillator();
-        osc.type = "square";
-        const filter = ctx.createBiquadFilter();
-        filter.type = "bandpass";
-        filter.Q.value = 2.5;
-        const [freq, peak, decay] = tier1 ? [1500, 12.0, 0.06] : tier2 ? [1150, 10.0, 0.05] : [850, 5.0, 0.03];
-        filter.frequency.setValueAtTime(freq, time);
-        osc.frequency.setValueAtTime(freq, time);
-        gain.gain.setValueAtTime(peak, time);
-        gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
-        osc.connect(filter).connect(gain).connect(out);
-        osc.start(time);
-        osc.stop(time + 0.05);
-        this.track(osc, time);
-        break;
-      }
-
-      case "hihat": {
-        if (!this.noiseBuffer) return;
-        const noise = ctx.createBufferSource();
-        noise.buffer = this.noiseBuffer;
-        const filter = ctx.createBiquadFilter();
-        filter.type = "highpass";
-        const [freq, peak, decay] = tier1 ? [4500, 6.0, 0.25] : tier2 ? [6000, 5.5, 0.12] : [7500, 3.0, 0.06];
-        filter.frequency.setValueAtTime(freq, time);
-        gain.gain.setValueAtTime(peak, time);
-        gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
-        noise.connect(filter).connect(gain).connect(out);
-        noise.start(time);
-        noise.stop(time + 0.3);
-        this.track(noise, time);
-        break;
-      }
-
-      case "shaker": {
-        if (!this.noiseBuffer) return;
-        const noise = ctx.createBufferSource();
-        noise.buffer = this.noiseBuffer;
-        const filter = ctx.createBiquadFilter();
-        filter.type = "bandpass";
-        const [freq, peak, attack, decay] = tier1
-          ? [3000, 7.0, 0.02, 0.22]
-          : tier2
-            ? [3800, 6.0, 0.015, 0.12]
-            : [4500, 3.0, 0.01, 0.06];
-        filter.frequency.setValueAtTime(freq, time);
-        gain.gain.setValueAtTime(0.01, time);
-        gain.gain.linearRampToValueAtTime(peak, time + attack);
-        gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
-        noise.connect(filter).connect(gain).connect(out);
-        noise.start(time);
-        noise.stop(time + 0.25);
-        this.track(noise, time);
-        break;
-      }
-
-      case "techno": {
-        const osc = ctx.createOscillator();
-        if (tier1) {
-          osc.type = "square";
-          osc.frequency.setValueAtTime(800, time);
-          gain.gain.setValueAtTime(5.0, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
-        } else if (tier2) {
-          osc.type = "triangle";
-          osc.frequency.setValueAtTime(550, time);
-          gain.gain.setValueAtTime(6.0, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.09);
-        } else {
-          osc.type = "triangle";
-          osc.frequency.setValueAtTime(350, time);
-          gain.gain.setValueAtTime(3.0, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
-        }
-        osc.connect(gain).connect(out);
-        osc.start(time);
-        osc.stop(time + 0.15);
-        this.track(osc, time);
-        break;
-      }
-
       default: {
         // digital: a bright square body plus a 3-5 ms noise tick on top. The tick is what the ear locks onto in a band mix.
         const osc = ctx.createOscillator();
         osc.type = "square";
-        const [freq, peak, decay] = tier1 ? [2200, 8.0, 0.09] : tier2 ? [1650, 7.0, 0.075] : [1250, 3.5, 0.04];
+        const [freq, peak, decay] = tier1 ? [1500, 8.0, 0.1] : tier2 ? [1150, 7.0, 0.085] : [900, 3.5, 0.05];
         osc.frequency.setValueAtTime(freq, time);
         gain.gain.setValueAtTime(peak, time);
         gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
@@ -756,6 +752,7 @@ export class MetronomeEngine {
         osc.start(time);
         osc.stop(time + decay + 0.02);
         this.track(osc, time);
+        this.addThump(time, out, tier1 ? 240 : tier2 ? 210 : 180, 110, tier1 ? 6 : tier2 ? 5 : 2.2, 0.1);
         if (this.noiseBuffer) {
           const tick = ctx.createBufferSource();
           tick.buffer = this.noiseBuffer;
