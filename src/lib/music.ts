@@ -11,6 +11,7 @@ export function clampBpm(value: number): number {
 export type SoundKit = "digital" | "woodblock" | "hihat" | "shaker" | "techno";
 
 export const SOUND_KITS: { id: SoundKit; label: string }[] = [
+  // Built to cut through a loud band mix (sharp attack, energy around 1-4 kHz).
   { id: "digital", label: "Digital Click" },
   { id: "woodblock", label: "Woodblock" },
   { id: "hihat", label: "Hi-Hat" },

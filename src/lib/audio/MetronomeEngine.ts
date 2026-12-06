@@ -668,7 +668,7 @@ export class MetronomeEngine {
         const filter = ctx.createBiquadFilter();
         filter.type = "bandpass";
         filter.Q.value = 2.5;
-        const [freq, peak, decay] = tier1 ? [1500, 6.0, 0.04] : tier2 ? [1000, 3.5, 0.03] : [700, 1.2, 0.015];
+        const [freq, peak, decay] = tier1 ? [1500, 12.0, 0.06] : tier2 ? [1150, 10.0, 0.05] : [850, 5.0, 0.03];
         filter.frequency.setValueAtTime(freq, time);
         osc.frequency.setValueAtTime(freq, time);
         gain.gain.setValueAtTime(peak, time);
@@ -686,7 +686,7 @@ export class MetronomeEngine {
         noise.buffer = this.noiseBuffer;
         const filter = ctx.createBiquadFilter();
         filter.type = "highpass";
-        const [freq, peak, decay] = tier1 ? [5000, 5.0, 0.25] : tier2 ? [7000, 2.5, 0.1] : [9000, 0.8, 0.04];
+        const [freq, peak, decay] = tier1 ? [4500, 6.0, 0.25] : tier2 ? [6000, 5.5, 0.12] : [7500, 3.0, 0.06];
         filter.frequency.setValueAtTime(freq, time);
         gain.gain.setValueAtTime(peak, time);
         gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
@@ -704,10 +704,10 @@ export class MetronomeEngine {
         const filter = ctx.createBiquadFilter();
         filter.type = "bandpass";
         const [freq, peak, attack, decay] = tier1
-          ? [3000, 5.0, 0.02, 0.2]
+          ? [3000, 7.0, 0.02, 0.22]
           : tier2
-            ? [4000, 2.5, 0.015, 0.1]
-            : [5000, 1.0, 0.01, 0.05];
+            ? [3800, 6.0, 0.015, 0.12]
+            : [4500, 3.0, 0.01, 0.06];
         filter.frequency.setValueAtTime(freq, time);
         gain.gain.setValueAtTime(0.01, time);
         gain.gain.linearRampToValueAtTime(peak, time + attack);
@@ -728,14 +728,14 @@ export class MetronomeEngine {
           gain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
         } else if (tier2) {
           osc.type = "triangle";
-          osc.frequency.setValueAtTime(300, time);
-          gain.gain.setValueAtTime(2.5, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.08);
+          osc.frequency.setValueAtTime(550, time);
+          gain.gain.setValueAtTime(6.0, time);
+          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.09);
         } else {
           osc.type = "triangle";
-          osc.frequency.setValueAtTime(150, time);
-          gain.gain.setValueAtTime(1.0, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.04);
+          osc.frequency.setValueAtTime(350, time);
+          gain.gain.setValueAtTime(3.0, time);
+          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
         }
         osc.connect(gain).connect(out);
         osc.start(time);
@@ -745,17 +745,31 @@ export class MetronomeEngine {
       }
 
       default: {
-        // digital
+        // digital: a bright square body plus a 3-5 ms noise tick on top. The tick is what the ear locks onto in a band mix.
         const osc = ctx.createOscillator();
-        osc.type = "sine";
-        const [freq, peak, decay] = tier1 ? [2000, 5.0, 0.08] : tier2 ? [1000, 2.5, 0.06] : [600, 1.0, 0.03];
+        osc.type = "square";
+        const [freq, peak, decay] = tier1 ? [2200, 8.0, 0.09] : tier2 ? [1650, 7.0, 0.075] : [1250, 3.5, 0.04];
         osc.frequency.setValueAtTime(freq, time);
         gain.gain.setValueAtTime(peak, time);
         gain.gain.exponentialRampToValueAtTime(0.001, time + decay);
         osc.connect(gain).connect(out);
         osc.start(time);
-        osc.stop(time + 0.1);
+        osc.stop(time + decay + 0.02);
         this.track(osc, time);
+        if (this.noiseBuffer) {
+          const tick = ctx.createBufferSource();
+          tick.buffer = this.noiseBuffer;
+          const hp = ctx.createBiquadFilter();
+          hp.type = "highpass";
+          hp.frequency.setValueAtTime(3000, time);
+          const tickGain = ctx.createGain();
+          tickGain.gain.setValueAtTime(tier1 ? 4.0 : tier2 ? 3.5 : 1.5, time);
+          tickGain.gain.exponentialRampToValueAtTime(0.001, time + 0.008);
+          tick.connect(hp).connect(tickGain).connect(out);
+          tick.start(time);
+          tick.stop(time + 0.02);
+          this.track(tick, time);
+        }
         break;
       }
     }
