@@ -324,8 +324,8 @@ export function PlayView() {
           </div>
         </div>
 
-        <p className="text-center text-xs text-muted-foreground">
-          Shortcuts: Space play/stop · M mute · Esc stop. Clicks are scheduled on the Web Audio clock for steady timing; actual latency depends on your device.
+        <p className="hidden text-center text-xs text-muted-foreground md:block">
+          Shortcuts: Space play/stop · M mute · Esc stop. Actual latency depends on your device.
         </p>
       </section>
 

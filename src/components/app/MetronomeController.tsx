@@ -138,6 +138,17 @@ export function MetronomeController() {
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, []);
 
+  // Ask before a reload or tab close would cut the music (only while playing or on stage).
+  useEffect(() => {
+    if (!(playing || stage)) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = ""; // some browsers still need this to show the prompt
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [playing, stage]);
+
   // Keep the screen on while playing or on stage.
   useEffect(() => {
     if (!wakeLock || !(playing || stage) || !("wakeLock" in navigator)) return;

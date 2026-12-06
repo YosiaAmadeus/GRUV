@@ -69,8 +69,11 @@
   }
   html {
     -webkit-text-size-adjust: 100%;
+    /* No pull-to-refresh: a swipe to change song or stop must never reload the page mid-song. */
+    overscroll-behavior-y: none;
   }
   body {
+    overscroll-behavior-y: none;
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
