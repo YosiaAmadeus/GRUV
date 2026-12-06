@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { NextConfig } from "next";
 import withPWAInit from "@ducanh2912/next-pwa";
 
@@ -22,7 +23,11 @@ const withPWA = withPWAInit({
   },
 });
 
+// The version shown in Settings → About comes from package.json, so there is one place to bump.
+const { version } = JSON.parse(readFileSync("./package.json", "utf8")) as { version: string };
+
 const nextConfig: NextConfig = {
+  env: { NEXT_PUBLIC_APP_VERSION: version },
   // Dev only: lets you open `npm run dev` from a phone/tablet on the same Wi-Fi (e.g. http://192.168.1.9:3000).
   // Without this Next blocks its dev scripts for non-localhost hosts and the page never becomes interactive.
   allowedDevOrigins: ["192.168.*.*", "10.*.*.*"],

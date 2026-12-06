@@ -313,6 +313,20 @@ export function SettingsView() {
         <InstallRow />
       </Section>
 
+      <Section title="About">
+        <div className="space-y-2 py-4">
+          <div className="flex items-baseline justify-between gap-3">
+            <p className="font-display text-lg font-semibold">GRUV</p>
+            <p className="text-xs text-muted-foreground">Version {process.env.NEXT_PUBLIC_APP_VERSION}</p>
+          </div>
+          <p className="text-sm font-semibold">Stage-Ready Chart Sequencer</p>
+          <p className="text-sm text-muted-foreground">
+            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone.
+          </p>
+          <p className="text-xs text-muted-foreground">Made by Yosia Amadeus.</p>
+        </div>
+      </Section>
+
       <div>
         <Button
           variant="surface"

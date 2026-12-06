@@ -47,6 +47,13 @@ model VerificationToken {
   @@id([identifier, token])
 }
 
+// Emails that may sign in while GRUV is invite-only. Add or remove rows here instead of editing code.
+model AllowedEmail {
+  email     String   @id // always stored lowercase
+  note      String?
+  createdAt DateTime @default(now())
+}
+
 // --- TABEL GRUV ---
 model User {
   id            String    @id @default(cuid())

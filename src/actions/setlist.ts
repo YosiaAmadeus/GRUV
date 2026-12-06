@@ -20,7 +20,7 @@ const fail = (error: string): ActionResult<never> => ({ ok: false, error });
 async function currentUserId(): Promise<string | null> {
   const session = await getServerSession(authOptions);
   const email = session?.user?.email;
-  if (!isAllowedEmail(email)) return null;
+  if (!(await isAllowedEmail(email))) return null;
   if (session?.user?.id) return session.user.id;
   if (!email) return null;
   const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });

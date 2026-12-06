@@ -3,14 +3,18 @@ import GoogleProvider from "next-auth/providers/google";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import { prisma } from "./prisma";
 
-const ALLOWED_EMAILS = [
-  "yosiaamadeus@gmail.com", // PASTIKAN EMAILMU ADA DI SINI
-  "welvinyss@gmail.com",
-];
-
-/** Checked at sign-in and again on every server action, so removing an email takes effect immediately. */
-export function isAllowedEmail(email: string | null | undefined): boolean {
-  return !!email && ALLOWED_EMAILS.includes(email.toLowerCase());
+/**
+ * Invite-only list, kept in the AllowedEmail table. Checked at sign-in and again on every server action,
+ * so removing a row takes effect immediately. If the database can't be reached, nobody is let in.
+ */
+export async function isAllowedEmail(email: string | null | undefined): Promise<boolean> {
+  if (!email) return false;
+  try {
+    const row = await prisma.allowedEmail.findUnique({ where: { email: email.toLowerCase() }, select: { email: true } });
+    return !!row;
+  } catch {
+    return false;
+  }
 }
 
 export const authOptions: NextAuthOptions = {
@@ -26,7 +30,7 @@ export const authOptions: NextAuthOptions = {
   },
   callbacks: {
     async signIn({ user }) {
-      return isAllowedEmail(user.email);
+      return await isAllowedEmail(user.email);
     },
     // Expose the database user id (JWT "sub") so server actions don't have to look users up by email.
     async session({ session, token }) {
