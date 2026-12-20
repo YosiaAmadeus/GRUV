@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import * as actions from "@/actions/setlist";
 import type { ActionResult, SetlistWithTracks } from "@/lib/types";
-import type { TrackInput, TrackSettingsInput } from "@/lib/validation";
+import type { ChartSection } from "@/lib/chart";
+import type { NoteInput, NoteMode, TrackInput, TrackSettingsInput } from "@/lib/validation";
 import { toast } from "./toast";
 
 type Status = "idle" | "loading" | "ready" | "error";
@@ -26,6 +27,8 @@ interface LibraryState {
   updateTrack: (trackId: string, input: TrackInput) => Promise<boolean>;
   updateTrackSettings: (trackId: string, settings: TrackSettingsInput) => Promise<boolean>;
   deleteTrack: (trackId: string) => Promise<boolean>;
+  /** Replace a song's chart sections and bar notes. */
+  saveTrackChart: (trackId: string, chart: { sections: ChartSection[]; notes: NoteInput[]; noteMode: NoteMode }) => Promise<boolean>;
   /** Save a new song order. The list updates immediately; a failed save restores the server's order. */
   reorderTracks: (setlistId: string, orderedIds: string[]) => Promise<boolean>;
 }
@@ -120,6 +123,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
     updateTrackSettings: async (trackId, settings) =>
       !!(await mutate(() => actions.updateTrackSettings(trackId, settings), "Song updated")),
     deleteTrack: async (trackId) => !!(await mutate(() => actions.deleteTrack(trackId), "Song deleted")),
+    saveTrackChart: async (trackId, chart) => !!(await mutate(() => actions.saveTrackChart(trackId, chart), "Chart saved")),
     reorderTracks: async (setlistId, orderedIds) => {
       const setlist = get().setlists.find((s) => s.id === setlistId);
       if (!setlist) return false;

@@ -294,6 +294,16 @@ export function SettingsView() {
         </Row>
       </Section>
 
+      <Section title="Charts">
+        <Row
+          id="auto-advance"
+          title="Next song after the last bar"
+          description="When a song with a chart reaches its last bar, carry on with the next song in the setlist, with its own tempo and count-in. After the last song it stops. Off: the click keeps going."
+        >
+          <Switch id="auto-advance" checked={s.autoAdvance} onCheckedChange={(v) => s.update({ autoAdvance: v })} />
+        </Row>
+      </Section>
+
       <Section title="Stage mode">
         <Row id="stage-contrast" title="High contrast" description="Brighter secondary text on the stage screen.">
           <Switch id="stage-contrast" checked={s.stageHighContrast} onCheckedChange={(v) => s.update({ stageHighContrast: v })} />
@@ -321,7 +331,7 @@ export function SettingsView() {
           </div>
           <p className="text-sm font-semibold">Stage-Ready Chart Sequencer</p>
           <p className="text-sm text-muted-foreground">
-            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone.
+            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone. Lay out each song as sections like Verse and Chorus, and pin a note to any bar, like &ldquo;Drum fill&rdquo;. The stage shows where you are and the note when the song gets there. With the count-in cue on, the metronome also says the name of the next section (&ldquo;Verse 2A&rdquo;) two bars before it, then counts you in, and when a chart ends it can move straight on to the next song.
           </p>
           <p className="text-xs text-muted-foreground">Made by Yosia Amadeus.</p>
         </div>

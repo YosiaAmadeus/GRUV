@@ -82,6 +82,23 @@ export function MetronomeController() {
 
   useEffect(() => getEngine().subscribe((position) => usePlayer.setState({ position })), []);
 
+  // The engine asks the player what to do when a song's chart has played to its end (next song, or stop), and the
+  // player keeps the engine told about the spoken cues of the loaded song whenever the song, guide or settings change.
+  useEffect(() => {
+    const engine = getEngine();
+    engine.setChartHandlers(
+      () => usePlayer.getState().chartEnded(),
+      () => usePlayer.getState().finished(),
+    );
+    const refresh = () => usePlayer.getState().refreshPlan();
+    const unsubscribe = [usePlayer.subscribe(refresh), useSettings.subscribe(refresh), useLibrary.subscribe(refresh)];
+    refresh();
+    return () => {
+      engine.setChartHandlers(null, null);
+      unsubscribe.forEach((u) => u());
+    };
+  }, []);
+
   // NextAuth redirects failed sign-ins to /?error=...; say what happened, then clean the URL.
   useEffect(() => {
     const url = new URL(window.location.href);

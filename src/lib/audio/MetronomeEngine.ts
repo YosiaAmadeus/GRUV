@@ -1,3 +1,4 @@
+import { cuePhraseWords, MAX_SPOKEN_NUMBER, SECTION_KINDS, type BarCue, type CuePlan } from "../chart";
 import { beatClickOffsets, meterInfo, type MeterInfo, type SoundKit } from "../music";
 import { SAMPLE_KITS } from "../soundSamples";
 
@@ -14,7 +15,17 @@ export interface TickEvent {
   countIn: boolean;
   /** Count-in word shown on screen ("INTRO", "2", "•"); null outside the count-in. */
   countText: string | null;
+  /** True on the two bars that lead into the next section, while its name is said and the beats are counted. */
+  cueing: boolean;
+  /** What that cue says right now ("CHORUS 3", then "1", "2" ...), to show on screen; null outside a cue. */
+  cueText: string | null;
 }
+
+/**
+ * The player's answer when the chart has played to its last bar: start the next song, stop, or carry on with this
+ * one as it is (the chart is over, the click just keeps going).
+ */
+export type ChartEnd = "next" | "stop" | "continue";
 
 type Listener = (event: TickEvent | null) => void; // null = stopped
 
@@ -76,6 +87,18 @@ function countInWord(beats: number, bar: number, beatInBar: number): { vocalKey:
   return { vocalKey: String(beatInBar), word: String(beatInBar) };
 }
 
+/** Every spoken word that has a recording (public/sounds/vocal-<key>.wav): the section names, the digits and the letters. */
+const VOCAL_FILES = [
+  ...SECTION_KINDS.map((k) => k.id),
+  "1", "2", "3", "4", "5", "6", "7", "8",
+  // Numbered names ("Verse two") are recorded as one word each; the letters that split them follow as a separate word.
+  ...Object.entries(MAX_SPOKEN_NUMBER).flatMap(([kind, max]) => Array.from({ length: max }, (_, i) => `${kind}-${i + 1}`)),
+  "a", "b", "c", "d",
+];
+
+/** A count beat that falls this close to the end of the section name still plays (the name's tail is quiet). */
+const PHRASE_TAIL = 0.04;
+
 export class MetronomeEngine {
   private ctx: AudioContext | null = null;
   /** Entry node of the master chain (low shelf, then compressor). Every sound connects here. */
@@ -83,6 +106,8 @@ export class MetronomeEngine {
   private master: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private vocalBuffers: Record<string, AudioBuffer> = {};
+  /** Where the speech starts and ends inside a recording (seconds), so the silence around it does not make the name drag. */
+  private speechSpans = new WeakMap<AudioBuffer, [number, number]>();
   /** Sample kits, loaded the first time they are chosen. Key = "<kit>-low" or "<kit>-high"; null while loading/failed. */
   private kitBuffers: Record<string, AudioBuffer | null> = {};
 
@@ -107,6 +132,16 @@ export class MetronomeEngine {
   private currentBar = 1;
   private countingIn = false;
   private countInBeatIndex = 0;
+  /** Spoken section cues and the end of the chart for the song that is playing; null when there is nothing to follow. */
+  private plan: CuePlan | null = null;
+  /** The chart ended on the last song: no more clicks are scheduled, and the engine stops once the last bar has sounded. */
+  private finishing = false;
+  /** The chart's end was already answered for this run ("continue"), so it isn't asked again on every click. */
+  private chartDone = false;
+  /** Audio time at which the phrase that names the next section is over (the count must not talk over it). */
+  private phraseEnd = 0;
+  private onChartEnd: (() => ChartEnd) | null = null;
+  private onFinished: (() => void) | null = null;
 
   // Timing / bookkeeping
   private silentEl: HTMLAudioElement | null = null;
@@ -266,6 +301,54 @@ export class MetronomeEngine {
     this.countInEnabled = enabled;
   }
 
+  /** The spoken cues and chart end to follow (counted in song bars from 1), or null for none. */
+  setCuePlan(plan: CuePlan | null) {
+    this.plan = plan && (plan.bars.size > 0 || plan.endBar > 0) ? plan : null;
+    this.chartDone = false;
+  }
+
+  /** The stretch of a recording that holds the speech (a little silence kept on both sides), cached. */
+  private speechSpan(buffer: AudioBuffer): [number, number] {
+    const known = this.speechSpans.get(buffer);
+    if (known) return known;
+    const data = buffer.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]));
+    const floor = peak * 0.04;
+    let first = 0;
+    while (first < data.length && Math.abs(data[first]) < floor) first++;
+    let last = data.length - 1;
+    while (last > first && Math.abs(data[last]) < floor) last--;
+    const span: [number, number] = [Math.max(0, first / buffer.sampleRate - 0.01), Math.min(buffer.duration, last / buffer.sampleRate + 0.03)];
+    this.speechSpans.set(buffer, span);
+    return span;
+  }
+
+  /** Play only the spoken part of a recording at `time` (its leading silence is skipped). Returns when it is over. */
+  private playSpeech(time: number, buffer: AudioBuffer): number {
+    const ctx = this.ctx;
+    if (!ctx || this.muted || !this.compressor) return time;
+    const [from, to] = this.speechSpan(buffer);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const boost = ctx.createGain();
+    boost.gain.value = 5.0;
+    source.connect(boost).connect(this.compressor);
+    source.start(time, from, to - from);
+    this.track(source, time);
+    return time + (to - from);
+  }
+
+  /**
+   * `onEnd` is asked when the song has played the last bar of its chart. It switches the settings over to the next
+   * song and answers "next" (the engine then starts that song right on the beat, with its count-in when it has one),
+   * or answers "stop" (the engine lets the last bar finish, then calls `onFinished`).
+   */
+  setChartHandlers(onEnd: (() => ChartEnd) | null, onFinished: (() => void) | null) {
+    this.onChartEnd = onEnd;
+    this.onFinished = onFinished;
+  }
+
   setCountInBars(bars: number) {
     if (bars === 1 || bars === 2) this.countInBars = bars;
   }
@@ -280,8 +363,11 @@ export class MetronomeEngine {
     this.applyGain();
   }
 
-  /** Start playback. Must run inside a user gesture handler on iOS. Returns false when audio is unavailable. */
-  start(): boolean {
+  /**
+   * Start playback. Must run inside a user gesture handler on iOS. Returns false when audio is unavailable.
+   * `withCountIn: false` skips the count-in (for picking a song up in the middle).
+   */
+  start(withCountIn = true): boolean {
     if (this.playing) return true;
     const ctx = this.ensureContext();
     if (!ctx) return false;
@@ -289,10 +375,12 @@ export class MetronomeEngine {
 
     this.cancelScheduledAfter(ctx.currentTime); // drop a count-in preview that may still be sounding
     this.playing = true;
+    this.finishing = false;
+    this.chartDone = false;
     this.currentBeat = 0;
     this.currentSub = 0;
     this.currentBar = 1;
-    this.countingIn = this.countInEnabled;
+    this.countingIn = withCountIn && this.countInEnabled;
     this.countInBeatIndex = 0;
     this.visualQueue = [];
     this.nextNoteTime = ctx.currentTime + 0.05;
@@ -307,6 +395,7 @@ export class MetronomeEngine {
   stop() {
     if (!this.playing) return;
     this.playing = false;
+    this.finishing = false;
     this.countingIn = false;
     this.stopTicker();
     this.silentEl?.pause();
@@ -327,6 +416,8 @@ export class MetronomeEngine {
     const now = ctx.currentTime;
     this.cancelScheduledAfter(now);
     this.visualQueue = this.visualQueue.filter((e) => e.time <= now);
+    this.finishing = false;
+    this.chartDone = false;
     this.currentBeat = 0;
     this.currentSub = 0;
     this.currentBar = 1;
@@ -343,6 +434,8 @@ export class MetronomeEngine {
     const now = ctx.currentTime;
     this.cancelScheduledAfter(now);
     this.visualQueue = this.visualQueue.filter((e) => e.time <= now);
+    this.finishing = false;
+    this.chartDone = false;
     this.currentBeat = 0;
     this.currentSub = 0;
     this.currentBar = 1;
@@ -424,9 +517,8 @@ export class MetronomeEngine {
   private async loadVocalSamples() {
     const ctx = this.ctx;
     if (!ctx) return;
-    const files = ["intro", "1", "2", "3", "4", "5", "6", "7", "8"];
     await Promise.all(
-      files.map(async (file) => {
+      VOCAL_FILES.map(async (file) => {
         try {
           const res = await fetch(`/sounds/vocal-${file}.wav`);
           if (!res.ok) return;
@@ -514,7 +606,15 @@ export class MetronomeEngine {
     // If timers stalled (frozen tab), skip the missed notes instead of firing them all at once.
     if (this.nextNoteTime < now - 0.2) this.nextNoteTime = now + 0.05;
     const lookahead = document.hidden ? LOOKAHEAD_HIDDEN : LOOKAHEAD_VISIBLE;
-    while (this.nextNoteTime < now + lookahead) {
+    if (this.finishing) {
+      // The last bar of the last song is all scheduled; stop right as it has sounded, not before.
+      if (now >= this.nextNoteTime) {
+        this.stop();
+        this.onFinished?.();
+      }
+      return;
+    }
+    while (!this.finishing && this.nextNoteTime < now + lookahead) {
       if (this.countingIn) this.scheduleCountInNote();
       else this.scheduleRegularNote();
     }
@@ -563,6 +663,10 @@ export class MetronomeEngine {
 
   private scheduleRegularNote() {
     this.clampPosition();
+    // The chart has played to its last bar: hand over to the next song, or finish.
+    if (this.plan && !this.chartDone && this.plan.endBar > 0 && this.currentBar > this.plan.endBar && this.currentBeat === 0 && this.currentSub === 0) {
+      if (this.endOfChart()) return;
+    }
     const time = this.nextNoteTime;
     const offsets = this.clickOffsets(this.currentBeat);
     const isBeatStart = this.currentSub === 0;
@@ -570,11 +674,68 @@ export class MetronomeEngine {
     // Medium accent on the beats that carry one; every other click (e.g. 2, 3, 5, 6 in 6/8) is a soft ghost note.
     const isAccent = isBeatStart && this.meter.accentBeats.has(this.currentBeat);
     const slot = Math.floor(this.meter.beatStarts[this.currentBeat] + offsets[this.currentSub]);
+    const cue = this.plan?.bars.get(this.currentBar);
 
     if (!this.muted) this.playSoundKit(time, isFirst || isAccent, isFirst, 1);
-    this.pushVisual({ time, beat: this.currentBeat, sub: this.currentSub, slot, bar: this.currentBar, countIn: false, countText: null });
+    if (cue && isBeatStart) this.playBarCue(time, cue, this.currentBeat + 1);
+    this.pushVisual({
+      time,
+      beat: this.currentBeat,
+      sub: this.currentSub,
+      slot,
+      bar: this.currentBar,
+      countIn: false,
+      countText: null,
+      cueing: !!cue,
+      cueText: cue ? this.cueText(cue, this.currentBeat + 1) : null,
+    });
 
     if (this.stepForward()) this.currentBar++;
+  }
+
+  /** The chart is over. Returns true when the note about to be scheduled must not be, because the song has moved on or ended. */
+  private endOfChart(): boolean {
+    const answer = this.onChartEnd?.() ?? "stop";
+    if (answer === "next") {
+      // The next song's tempo and meter are in place; its bar 1 (or its count-in) starts right on this beat.
+      this.currentBar = 1;
+      this.countingIn = this.countInEnabled;
+      this.countInBeatIndex = 0;
+      this.clampPosition();
+      return true;
+    }
+    if (answer === "continue") {
+      this.chartDone = true;
+      return false; // this click plays as usual; the chart just isn't followed any more
+    }
+    this.finishing = true;
+    return true;
+  }
+
+  /** The words a cue bar says, by beat (1-based): the section name as one recording ("Verse two A") on beat 1, or the beats counted out. */
+  private playBarCue(time: number, cue: BarCue, beatInBar: number) {
+    const beats = this.meter.beatLengths.length;
+    if (cue.say && beatInBar === 1) {
+      // "Verse two" is one recording; a letter ("A") follows straight after it. A name with no recording is skipped.
+      let end = time;
+      for (const word of cuePhraseWords(cue.say)) {
+        const buffer = this.vocalBuffers[word];
+        if (buffer) end = this.playSpeech(end, buffer);
+      }
+      this.phraseEnd = end;
+      return;
+    }
+    // With a one-bar cue the count follows the name, so a beat that falls inside the name is left out.
+    if (cue.count && beatInBar <= 8 && time >= this.phraseEnd - PHRASE_TAIL) {
+      const { vocalKey } = countInWord(beats, 2, beatInBar);
+      if (vocalKey) this.playVocalCount(time, vocalKey, false, false);
+    }
+  }
+
+  /** What the cue shows on screen on this beat. */
+  private cueText(cue: BarCue, beatInBar: number): string {
+    if (cue.say && (!cue.count || beatInBar === 1)) return cue.say.label.toUpperCase();
+    return String(beatInBar);
   }
 
   /** Count-in (one or two bars). Vocals and on-screen words only on main beats; other clicks are ghost notes. */
@@ -596,7 +757,7 @@ export class MetronomeEngine {
       const { vocalKey, word } = countInWord(beats, wordBar, beatInBar);
       this.playSoundKit(time, true, beatInBar === 1, 1);
       if (vocalKey) this.playVocalCount(time, vocalKey, wordBar === 1);
-      this.pushVisual({ time, beat: countBeat, sub: 0, slot, bar: barNumber, countIn: true, countText: word });
+      this.pushVisual({ time, beat: countBeat, sub: 0, slot, bar: barNumber, countIn: true, countText: word, cueing: false, cueText: null });
     } else {
       this.playSoundKit(time, false, false, 1);
     }
@@ -657,7 +818,7 @@ export class MetronomeEngine {
     let latest: TickEvent | null = null;
     while (this.visualQueue.length && this.visualQueue[0].time <= heard) {
       const e = this.visualQueue.shift()!;
-      latest = { beat: e.beat, sub: e.sub, slot: e.slot, bar: e.bar, countIn: e.countIn, countText: e.countText };
+      latest = { beat: e.beat, sub: e.sub, slot: e.slot, bar: e.bar, countIn: e.countIn, countText: e.countText, cueing: e.cueing, cueText: e.cueText };
     }
     if (latest) this.emit(latest);
   }
@@ -669,19 +830,28 @@ export class MetronomeEngine {
   // ---------------------------------------------------------------------------
   // Sounds
 
-  private playVocalCount(time: number, vocalKey: string, isFirstBar: boolean) {
+  /** Play one spoken recording at `time`, at the voice level (the recordings are quiet, so they are boosted). */
+  private playVocalBuffer(time: number, buffer: AudioBuffer) {
+    const ctx = this.ctx;
+    if (!ctx || this.muted || !this.compressor) return;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const boost = ctx.createGain();
+    boost.gain.value = 5.0;
+    source.connect(boost).connect(this.compressor);
+    source.start(time);
+    this.track(source, time);
+  }
+
+  /** Play a spoken word. When its recording is missing, the count-in falls back to a beep; section cues stay silent. */
+  private playVocalCount(time: number, vocalKey: string, isFirstBar: boolean, beepIfMissing = true) {
     const ctx = this.ctx;
     if (!ctx || this.muted || !this.compressor) return;
 
     const buffer = this.vocalBuffers[vocalKey];
+    if (!buffer && !beepIfMissing) return;
     if (buffer) {
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      const boost = ctx.createGain();
-      boost.gain.value = 5.0;
-      source.connect(boost).connect(this.compressor);
-      source.start(time);
-      this.track(source, time);
+      this.playVocalBuffer(time, buffer);
       return;
     }
 

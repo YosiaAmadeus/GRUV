@@ -48,6 +48,10 @@ export function PlayView() {
   useEffect(() => () => void (flashTimer.current && window.clearTimeout(flashTimer.current)), []);
 
   const counting = p.playing && p.position?.countIn;
+  // The words that lead into the next section show like the count-in does.
+  const cueing = p.playing && !!p.position?.cueing && !!p.position.cueText;
+  // A song stopped (or synced) partway picks up where it was, so say so and offer the way back to the top.
+  const pickedUp = !p.playing && p.guideOff && !!track && (p.countIn || !!track.notes?.length);
   const dirty = hasUnsavedChanges(p, track);
   const unit = p.beatUnit;
 
@@ -106,9 +110,12 @@ export function PlayView() {
               <Minus />
             </Button>
             <div className="flex min-w-0 flex-col items-center">
-              {counting ? (
-                <div className="tabular font-mono text-6xl font-extrabold leading-none text-warning sm:text-7xl md:text-9xl" aria-live="polite">
-                  {p.position?.countText ?? "•"}
+              {counting || cueing ? (
+                <div
+                  className={cn("tabular font-mono font-extrabold leading-none text-warning", counting || (p.position?.cueText?.length ?? 0) <= 3 ? "text-6xl sm:text-7xl md:text-9xl" : "text-3xl sm:text-4xl md:text-6xl")}
+                  aria-live="polite"
+                >
+                  {counting ? (p.position?.countText ?? "•") : p.position?.cueText}
                 </div>
               ) : editing ? (
                 <input
@@ -137,8 +144,8 @@ export function PlayView() {
                   {p.bpm}
                 </button>
               )}
-              <span className="eyebrow mt-2 text-center">{counting ? (
-                "Count-in"
+              <span className="eyebrow mt-2 text-center">{counting || cueing ? (
+                counting ? "Count-in" : "Next section"
               ) : (
                 <>
                   BPM <span className="font-sans text-base normal-case leading-none">{meterInfo(p.beats, unit).bpmSymbol}</span>
@@ -226,6 +233,15 @@ export function PlayView() {
           </Button>
         </div>
 
+        {pickedUp && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-warning/40 px-4 py-2.5">
+            <p className="text-sm text-muted-foreground">Start picks the song up where you stopped, with no count-in.</p>
+            <Button variant="surface" size="sm" onClick={p.startOver}>
+              Start over
+            </Button>
+          </div>
+        )}
+
         <div className="grid grid-cols-4 gap-2 sm:gap-3">
           <Button
             variant={p.muted ? "outline" : "surface"}
@@ -254,7 +270,7 @@ export function PlayView() {
             size="touch"
             onPointerDown={p.sync}
             onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && !e.repeat && p.sync()}
-            disabled={!p.playing}
+            disabled={!p.playing || !!counting || cueing}
             aria-label="Sync: restart the bar on beat 1"
             className="px-2"
             title="Restart the bar on beat 1"

@@ -3,7 +3,7 @@
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { GripVertical, Pencil, Trash2 } from "lucide-react";
+import { GripVertical, NotebookPen, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
 import { formatDuration, sigLabel } from "@/lib/music";
@@ -14,10 +14,11 @@ interface RowProps {
   index: number;
   onPlay: (track: Track) => void;
   onEdit: (track: Track) => void;
+  onNotes: (track: Track) => void;
   onDelete: (track: Track) => void;
 }
 
-function Row({ track, index, onPlay, onEdit, onDelete }: RowProps) {
+function Row({ track, index, onPlay, onEdit, onNotes, onDelete }: RowProps) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: track.id });
   // Move vertically only, and never stretch the row while it is being dragged.
   const style = { transform: CSS.Transform.toString(transform ? { ...transform, x: 0, scaleX: 1, scaleY: 1 } : null), transition };
@@ -51,6 +52,9 @@ function Row({ track, index, onPlay, onEdit, onDelete }: RowProps) {
         </span>
       </button>
       <div className="flex shrink-0 items-center">
+        <Button variant="ghost" size="icon" aria-label={`Chart and notes for ${track.title}`} title="Chart and bar notes" className={track.sections?.length || track.notes?.length ? "text-primary" : undefined} onClick={() => onNotes(track)}>
+          <NotebookPen />
+        </Button>
         <Button variant="ghost" size="icon" aria-label={`Edit ${track.title}`} onClick={() => onEdit(track)}>
           <Pencil />
         </Button>
@@ -68,12 +72,14 @@ export function SortableTrackList({
   onReorder,
   onPlay,
   onEdit,
+  onNotes,
   onDelete,
 }: {
   tracks: Track[];
   onReorder: (orderedIds: string[]) => void;
   onPlay: (track: Track) => void;
   onEdit: (track: Track) => void;
+  onNotes: (track: Track) => void;
   onDelete: (track: Track) => void;
 }) {
   const sensors = useSensors(
@@ -95,7 +101,7 @@ export function SortableTrackList({
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>
         <ol className="mt-4 flex flex-col gap-1">
           {tracks.map((t, i) => (
-            <Row key={t.id} track={t} index={i} onPlay={onPlay} onEdit={onEdit} onDelete={onDelete} />
+            <Row key={t.id} track={t} index={i} onPlay={onPlay} onEdit={onEdit} onNotes={onNotes} onDelete={onDelete} />
           ))}
         </ol>
       </SortableContext>

@@ -148,6 +148,7 @@ function Content() {
                   onReorder={(ids) => void lib.reorderTracks(selected.id, ids)}
                   onPlay={(t) => playSetlist(selected.id, t.id)}
                   onEdit={(t) => setSongDialog({ track: t })}
+                  onNotes={(t) => router.push(`/setlists/${t.id}/chart`)}
                   onDelete={(t) => setToDelete({ kind: "track", id: t.id, label: t.title })}
                 />
               )}

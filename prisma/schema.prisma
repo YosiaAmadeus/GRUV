@@ -94,12 +94,42 @@ model Track {
   beatUnit      Int      @default(4) // note value of one beat (denominator): 4 or 8
   subdivision   Int      @default(1)
   countIn       Boolean  @default(false)
+  noteMode      String   @default("auto") @db.VarChar(10) // "auto": notes follow the bar count; "manual": tap to move to the next note
   durationSec   Int?
   order         Int      @default(0)
   
   setlistId     String
   setlist       Setlist  @relation(fields: [setlistId], references: [id], onDelete: Cascade)
+  notes         TrackNote[]
+  sections      TrackSection[]
   
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+}
+
+// A note pinned to a bar of a song. On stage it shows from that bar until the next note.
+model TrackNote {
+  id      String @id @default(cuid())
+  trackId String
+  track   Track  @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  bar     Int // 1-based bar number; 0 is the note for the count-in
+  text    String @db.VarChar(80)
+
+  @@unique([trackId, bar])
+  @@index([trackId])
+}
+
+// One part of a song's chart (Intro, Verse, Chorus ...) and how many bars it lasts. Sections play in `order`.
+model TrackSection {
+  id      String @id @default(cuid())
+  trackId String
+  track   Track  @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  order   Int
+  kind    String @db.VarChar(20)
+  /// "" or a letter (A to D) that tells apart the parts of one numbered section: Verse 2A, Verse 2B.
+  variant String @default("") @db.VarChar(2)
+  /// 0 for a free part (Worship, Prayer).
+  bars    Int
+
+  @@index([trackId])
 }

@@ -14,6 +14,7 @@ import {
   type Subdivision,
 } from "@/lib/music";
 import type { SetlistWithTracks, Track } from "@/lib/types";
+import { buildCuePlan, isFreeKind, layoutChart } from "@/lib/chart";
 import { useLibrary } from "./library";
 import { useSettings } from "./settings";
 import { toast } from "./toast";
@@ -40,6 +41,10 @@ interface PlayerState extends PlayerValues {
   taps: number[];
   /** Position of the loaded song in its setlist; lets us land on a neighbour after a delete. */
   trackIndexHint: number;
+  /** Stage guidance (chart labels, bar notes, and later the spoken cues) is switched off for the rest of this run of the song. */
+  guideOff: boolean;
+  /** For songs whose notes are tapped through: which note is showing (1 = the first; 0 = before it, where the count-in note shows). */
+  noteStep: number;
 
   setBpm: (bpm: number) => void;
   nudgeBpm: (delta: number) => void;
@@ -56,6 +61,18 @@ interface PlayerState extends PlayerValues {
   sync: () => void;
   /** Tap tempo. Returns true when the tap was accepted (not while playing). */
   tap: () => boolean;
+  /** Switch the guidance off for the rest of the song (for when the band goes off the chart). */
+  turnGuideOff: () => void;
+  /** Start the song from the top again: the guidance comes back on and the next Play begins with the count-in. */
+  startOver: () => void;
+  /** Move to the next (+1) or previous (-1) tapped note, staying between 0 and `count`. */
+  stepNote: (delta: number, count: number) => void;
+  /** Give the engine the spoken cues and chart end of the loaded song (or none). Cheap to call: it only acts when an input changed. */
+  refreshPlan: () => void;
+  /** Asked by the engine when the chart's last bar has played: switches to the next song and answers "next", or answers "stop". */
+  chartEnded: () => "next" | "stop" | "continue";
+  /** The engine stopped by itself after the last bar of the last song. */
+  finished: () => void;
 
   /** Load a song from a setlist and apply its tempo, meter, subdivision and count-in. */
   loadTrack: (setlistId: string, trackId: string) => void;
@@ -101,6 +118,15 @@ function findSetlist(id: string | null) {
   return id ? (useLibrary.getState().setlists.find((s) => s.id === id) ?? null) : null;
 }
 
+/** The song loaded from a setlist, or null in Free Tempo. */
+function loadedTrack(): Track | null {
+  const { activeSetlistId, currentTrackId } = usePlayer.getState();
+  return findSetlist(activeSetlistId)?.tracks.find((t) => t.id === currentTrackId) ?? null;
+}
+
+/** What the engine last got for its cue plan, so a change anywhere in the stores only rebuilds it when something it depends on moved. */
+let planInputs: unknown[] = [];
+
 export const usePlayer = create<PlayerState>()(
   persist(
     (set, get) => ({
@@ -118,6 +144,8 @@ export const usePlayer = create<PlayerState>()(
       position: null,
       taps: [],
       trackIndexHint: 0,
+      guideOff: false,
+      noteStep: 0,
 
       setBpm: (value) => {
         const bpm = clampBpm(value);
@@ -158,19 +186,37 @@ export const usePlayer = create<PlayerState>()(
 
       play: () => {
         if (get().playing) return;
-        if (!engine().start()) {
+        // A song that was stopped or synced after its opening cue is already under way, so it picks up with no count-in
+        // (Free Tempo has no song, so it always counts in). `guideOff` is the flag for "under way": it also switches the
+        // chart labels, notes and spoken cues off, which no longer line up once the song has been interrupted.
+        const resuming = get().guideOff && !!loadedTrack();
+        get().refreshPlan();
+        if (!engine().start(!resuming)) {
           toast.error("Audio isn't available in this browser.");
           return;
         }
-        set({ playing: true, taps: [] });
+        set({ playing: true, taps: [], noteStep: resuming ? get().noteStep : 0 });
       },
       stop: () => {
+        const { playing, position, guideOff } = get();
         engine().stop();
-        set({ playing: false, position: null });
+        // Stopped while the opening cue was still counting in: the song never started, so Play repeats the cue.
+        // Stopped after that: the song is under way, and Play picks it up again without the cue or the guidance.
+        const underway = playing && !!loadedTrack() && (position ? !position.countIn : guideOff);
+        set({ playing: false, position: null, guideOff: underway ? true : guideOff, noteStep: underway ? get().noteStep : 0 });
       },
       togglePlay: () => (get().playing ? get().stop() : get().play()),
       sync: () => {
-        if (get().playing) engine().sync();
+        const { playing, position } = get();
+        // Not while the spoken cue is on: the opening count-in, or the words that lead into a section.
+        if (!playing || position?.countIn || position?.cueing) return;
+        // Sync starts counting bars over from 1, so the song is now picked up from here: no chart, notes or cues from
+        // this point, and the next Play carries on without a count-in. Set before the sync so no cue for bar 1 is scheduled.
+        if (loadedTrack()) {
+          set({ guideOff: true });
+          get().refreshPlan();
+        }
+        engine().sync();
       },
       tap: () => {
         if (get().playing) return false;
@@ -184,6 +230,43 @@ export const usePlayer = create<PlayerState>()(
         return true;
       },
 
+      turnGuideOff: () => set({ guideOff: true }),
+      startOver: () => set({ guideOff: false, noteStep: 0 }),
+      refreshPlan: () => {
+        const s = get();
+        const track = loadedTrack();
+        const { countInBars } = useSettings.getState();
+        const inputs = [track, s.guideOff, s.countIn, countInBars];
+        if (inputs.length === planInputs.length && inputs.every((v, i) => v === planInputs[i])) return;
+        planInputs = inputs;
+        // Spoken cues and the end of the chart only follow songs that count bars, and only until the song has been interrupted.
+        if (!track || track.noteMode === "manual" || !track.sections?.length || s.guideOff) {
+          engine().setCuePlan(null);
+          return;
+        }
+        engine().setCuePlan(buildCuePlan(layoutChart(track.sections), countInBars, s.countIn));
+      },
+      chartEnded: () => {
+        // The last bar of the chart has played. A chart that ends in a free part (Worship) hands over to the band: the guide
+        // switches itself off, like the GUIDE button. Otherwise carry on with the next song in the setlist, or stop after the last one.
+        const { activeSetlistId, currentTrackId } = get();
+        const sections = loadedTrack()?.sections;
+        if (sections?.length && isFreeKind(sections[sections.length - 1].kind)) {
+          set({ guideOff: true });
+          get().refreshPlan();
+          return "continue";
+        }
+        if (!useSettings.getState().autoAdvance) return "continue";
+        const setlist = findSetlist(activeSetlistId);
+        const index = setlist ? setlist.tracks.findIndex((t) => t.id === currentTrackId) : -1;
+        const next = setlist && index >= 0 ? setlist.tracks[index + 1] : undefined;
+        if (!setlist || !next) return "stop";
+        get().loadTrack(setlist.id, next.id);
+        get().refreshPlan();
+        return "next";
+      },
+      finished: () => set({ playing: false, position: null, guideOff: false, noteStep: 0 }),
+      stepNote: (delta, count) => set((s) => ({ noteStep: Math.min(Math.max(0, count), Math.max(0, s.noteStep + delta)) })),
       applyTrack: (track) => {
         const s = get();
         s.setBpm(track.bpm);
@@ -198,7 +281,7 @@ export const usePlayer = create<PlayerState>()(
         if (!track) return;
         get().applyTrack(track);
         const hint = findSetlist(setlistId)?.tracks.findIndex((t) => t.id === trackId) ?? 0;
-        set({ activeSetlistId: setlistId, currentTrackId: trackId, trackIndexHint: Math.max(0, hint) });
+        set({ activeSetlistId: setlistId, currentTrackId: trackId, trackIndexHint: Math.max(0, hint), guideOff: false, noteStep: 0 });
       },
       switchTrack: (setlistId, trackId) => {
         const { activeSetlistId, currentTrackId } = get();
@@ -228,7 +311,7 @@ export const usePlayer = create<PlayerState>()(
       exitSetlist: () => {
         const d = useSettings.getState();
         const s = get();
-        set({ activeSetlistId: null, currentTrackId: null });
+        set({ activeSetlistId: null, currentTrackId: null, guideOff: false, noteStep: 0 });
         s.setBpm(d.defaultBpm);
         s.setTimeSignature(d.defaultBeats, d.defaultBeatUnit);
         s.setSubdivision(d.defaultSubdivision);

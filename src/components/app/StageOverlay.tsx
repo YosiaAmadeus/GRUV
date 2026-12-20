@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ChevronLeft, ChevronRight, Minimize2, Play, RefreshCw, Square, Volume2, VolumeX } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { ChevronLeft, ChevronRight, Eye, EyeOff, Minimize2, Play, RefreshCw, Square, Volume2, VolumeX } from "lucide-react";
 import { BeatBars } from "@/components/app/BeatBars";
 import { CueBadge } from "@/components/app/CueBadge";
 import { cn } from "@/lib/cn";
 import { sigLabel } from "@/lib/music";
+import { layoutChart, sectionAtBar } from "@/lib/chart";
+import { COUNT_IN_BAR, countInNote, nextNoteAfter, noteAtBar } from "@/lib/notes";
 import { usePlayer } from "@/lib/store/player";
 import { useCurrentTrack } from "@/lib/store/selectors";
 import { useSettings } from "@/lib/store/settings";
@@ -106,6 +108,11 @@ export function StageOverlay() {
   const toggleMute = usePlayer((s) => s.toggleMute);
   const sync = usePlayer((s) => s.sync);
   const step = usePlayer((s) => s.step);
+  const guideOff = usePlayer((s) => s.guideOff);
+  const noteStep = usePlayer((s) => s.noteStep);
+  const turnGuideOff = usePlayer((s) => s.turnGuideOff);
+  const startOver = usePlayer((s) => s.startOver);
+  const stepNote = usePlayer((s) => s.stepNote);
   const highContrast = useSettings((s) => s.stageHighContrast);
   const showNext = useSettings((s) => s.stageShowNext);
   const holdToExit = useSettings((s) => s.stageHoldToExit);
@@ -115,9 +122,66 @@ export function StageOverlay() {
   const { setlist, track, index, next, prev } = useCurrentTrack();
 
   const counting = playing && position?.countIn;
-  const display = counting ? (position?.countText ?? "•") : String(bpm);
+  // Two bars before a new section the spoken cue is shown too: its name, then the beats counted out.
+  const cueing = playing && !!position?.cueing;
+  const display = counting ? (position?.countText ?? "•") : cueing && position?.cueText ? position.cueText : String(bpm);
   // Long count-in words ("INTRO") shrink so they still fit between the arrows.
   const fit = display.length <= 3 ? 1 : 3 / display.length;
+  // Notes. The count-in note shows from the start of the spoken cue until the song starts (and while stopped, when the
+  // count-in is on). A song without any notes shows no line at all; one with notes shows "..." where nothing applies yet.
+  //  - Follow the bars: the note for the current bar stays until the next one, and the next one is shown small under it.
+  //  - Tap to advance: the notes go one by one, moved on by a tap, the arrow keys or a page-turner pedal.
+  // "Guide off" hides all of it for the rest of the song, for when the band leaves the chart.
+  const layout = useMemo(() => layoutChart(track?.sections), [track?.sections]);
+  const manual = track?.noteMode === "manual";
+  const inSong = !!(playing && position && !position.countIn);
+  const hasNotes = !!track?.notes?.length;
+  const cueNote = countInNote(track?.notes);
+  const showCue = !!cueNote && countIn && !inSong;
+  const tapNotes = useMemo(() => (track?.notes ?? []).filter((n) => n.bar >= 1).sort((a, b) => a.bar - b.bar), [track?.notes]);
+  // Guide off only applies to songs that count bars. A tapped-through song ignores it (it may be left over from trying the song in auto mode).
+  const guide = manual || !guideOff;
+  const currentBar = showCue ? COUNT_IN_BAR : inSong && position ? position.bar : 1;
+  // Tap mode: step 0 is the count-in note (when the count-in is on and has one), then 1, 2, 3 ... are the notes. The arrows
+  // work whenever the song isn't in the middle of its spoken count-in, so notes can be browsed while stopped too.
+  const hasCueStep = !!cueNote && countIn;
+  const firstStep = hasCueStep ? 0 : 1;
+  const step_ = Math.max(firstStep, noteStep);
+  const tapBusy = !!counting;
+  const barNote = !guide ? null : manual ? (step_ === 0 ? cueNote : (tapNotes[step_ - 1] ?? null)) : showCue ? cueNote : noteAtBar(track?.notes, currentBar);
+  // What comes next is shown small under it, so it can be read before it is needed; with bars it brightens for the last two.
+  const upcoming = !guide ? null : manual ? (tapNotes[step_] ?? null) : nextNoteAfter(track?.notes, currentBar);
+  const soon = !manual && !!upcoming && inSong && upcoming.bar - currentBar <= 2;
+  // With a chart, the status line names the section and how far into it the song is.
+  const at = guide && !manual && inSong && position && layout.length ? sectionAtBar(layout, position.bar) : null;
+  const barText =
+    inSong && position
+      ? guide && !manual && layout.length
+        ? at
+          ? `${at.section.label.toUpperCase()} · BAR ${at.barInSection}/${at.section.bars}`
+          : `END OF CHART · BAR ${position.bar}`
+        : `BAR ${position.bar}`
+      : "";
+
+  // Tap mode can also be driven from a keyboard or a page-turner pedal (they send the arrow keys or Page Up/Down).
+  useEffect(() => {
+    if (!manual) return;
+    const onKey = (e: KeyboardEvent) => {
+      const forward = e.key === "ArrowRight" || e.key === "PageDown";
+      const back = e.key === "ArrowLeft" || e.key === "PageUp";
+      if (!forward && !back) return;
+      e.preventDefault();
+      if (tapBusy) return;
+      stepNote(forward ? 1 : -1, tapNotes.length);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [manual, stepNote, tapNotes.length, tapBusy]);
+
+  // The count-in note belongs to the spoken count-in: once the song itself starts, the first note takes over.
+  useEffect(() => {
+    if (manual && inSong && noteStep === 0) stepNote(1, tapNotes.length);
+  }, [manual, inSong, noteStep, stepNote, tapNotes.length]);
 
   return (
     <div
@@ -134,7 +198,7 @@ export function StageOverlay() {
         </div>
         <ExitButton hold={holdToExit} onExit={() => setStage(false)} />
 
-        <div className="stage-middle flex min-h-0 flex-col items-center justify-center gap-[clamp(0.25rem,2vh,1.5rem)]">
+        <div data-note={hasNotes || undefined} className="stage-middle flex min-h-0 flex-col items-center justify-center gap-[clamp(0.25rem,2vh,1.5rem)]">
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
             <span className="flex items-center gap-3">
               <span className={cn("size-3 shrink-0 rounded-full", playing ? "glow bg-primary" : "bg-muted-foreground/40")} />
@@ -142,11 +206,29 @@ export function StageOverlay() {
                 {counting
                   ? `COUNT-IN · ${sigLabel(beats, unit)}`
                   : playing && position
-                    ? `BAR ${position.bar} · BEAT ${(unit === 8 ? position.slot : position.beat) + 1} · ${sigLabel(beats, unit)}`
+                    ? `${barText} · BEAT ${(unit === 8 ? position.slot : position.beat) + 1} · ${sigLabel(beats, unit)}`
                     : `STOPPED · ${sigLabel(beats, unit)}`}
               </span>
             </span>
             <CueBadge on={countIn} className="px-2.5 py-1" />
+            {/* Auto-counting songs only: switch the chart labels and notes off for the rest of the song, and back on. */}
+            {/* Every song that was stopped partway (or synced) can also be started over, even without a chart or notes. */}
+            {((!manual && (hasNotes || layout.length > 0)) || (guideOff && !playing && !!track && (countIn || hasNotes))) && (
+              <button
+                type="button"
+                // While playing, guide off is final. Once stopped, "start over" begins the song from the top again.
+                disabled={guideOff && playing}
+                title={guideOff ? (playing ? "The guide stays off for the rest of the song" : "Begin the song from the top again, with the count-in and the guide") : "Switch the chart labels and notes off for the rest of the song"}
+                onClick={guideOff ? startOver : turnGuideOff}
+                className={cn(
+                  "inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-bold touch-manipulation transition-colors",
+                  guideOff ? "border-warning text-warning" : "border-border bg-surface-2 text-muted-foreground hover:bg-accent",
+                )}
+              >
+                {guideOff ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                {guideOff ? (playing ? "GUIDE OFF" : "START OVER") : "GUIDE"}
+              </button>
+            )}
           </div>
 
           {/* Previous / tempo / next share one row, so the arrows sit level with the number. */}
@@ -156,7 +238,10 @@ export function StageOverlay() {
             </button>
             <div className="min-w-0 flex-1 text-center">
               <div
-                className={cn("tabular font-mono font-extrabold leading-none", counting && "text-warning")}
+                // A new key on every click restarts the little pop, so the number (or the spoken count-in word) beats with the metronome.
+                key={playing && position ? `${position.countIn ? "c" : "s"}${position.bar}-${position.beat}-${position.sub}` : "idle"}
+                className={cn("tabular font-mono font-extrabold leading-none", playing && position && "stage-pop", (counting || cueing) && "text-warning")}
+                data-accent={playing && position && position.beat === 0 && position.sub === 0 ? "" : undefined}
                 style={{ fontSize: `calc(var(--num) * ${fit})` }}
                 aria-live="off"
               >
@@ -171,6 +256,54 @@ export function StageOverlay() {
           <div className="w-full max-w-3xl">
             <BeatBars beats={beats} unit={unit} position={position} playing={playing} size="lg" />
           </div>
+
+          {hasNotes && manual && (
+            <div className="flex w-full max-w-3xl items-center gap-2">
+              <button type="button" aria-label="Previous note" disabled={tapBusy || step_ <= firstStep} onClick={() => stepNote(-1, tapNotes.length)} className="grid size-11 shrink-0 place-items-center rounded-xl border border-border bg-surface touch-manipulation disabled:opacity-30">
+                <ChevronLeft className="size-6" />
+              </button>
+              <button
+                type="button"
+                aria-label="Next note"
+                aria-live="polite"
+                disabled={tapBusy || step_ >= tapNotes.length}
+                onClick={() => stepNote(1, tapNotes.length)}
+                className={cn(
+                  "line-clamp-2 min-h-11 min-w-0 flex-1 rounded-xl text-balance break-words px-2 text-center font-display font-bold leading-tight touch-manipulation",
+                  (barNote?.text.length ?? 0) > 20 ? "text-[clamp(1rem,3.8vh,2.25rem)]" : "text-[clamp(1.25rem,5vh,3rem)]",
+                  barNote ? "text-foreground" : "text-muted-foreground/60",
+                )}
+              >
+                {barNote?.text ?? "..."}
+              </button>
+              <button type="button" aria-label="Next note" disabled={tapBusy || step_ >= tapNotes.length} onClick={() => stepNote(1, tapNotes.length)} className="grid size-11 shrink-0 place-items-center rounded-xl border border-border bg-surface touch-manipulation disabled:opacity-30">
+                <ChevronRight className="size-6" />
+              </button>
+            </div>
+          )}
+          {hasNotes && !manual && guide && (
+            <div
+              aria-live="polite"
+              // Short notes are big; longer ones step down and may wrap to a second line (never beyond two).
+              className={cn(
+                "line-clamp-2 w-full max-w-3xl text-balance break-words text-center font-display font-bold leading-tight",
+                (barNote?.text.length ?? 0) > 20 ? "text-[clamp(1rem,3.8vh,2.25rem)]" : "text-[clamp(1.25rem,5vh,3rem)]",
+                barNote ? "text-foreground" : "text-muted-foreground/60",
+              )}
+            >
+              {barNote?.text ?? "..."}
+            </div>
+          )}
+          {upcoming && (
+            <div
+              className={cn(
+                "line-clamp-1 w-full max-w-3xl text-center text-[clamp(0.875rem,2.6vh,1.5rem)] font-semibold leading-tight",
+                soon ? "text-primary" : "text-muted-foreground/70",
+              )}
+            >
+              {manual ? `NEXT · ${upcoming.text}` : `NEXT · BAR ${upcoming.bar} · ${upcoming.text}`}
+            </div>
+          )}
         </div>
 
         {/* Play gets a row of its own above Mute and Sync, so it is the easiest thing to hit. */}
@@ -196,7 +329,7 @@ export function StageOverlay() {
             {/* Sync reacts on press, not release, so the downbeat lands where the finger did. */}
             <button
               type="button"
-              disabled={!playing}
+              disabled={!playing || !!counting || cueing}
               onPointerDown={sync}
               onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && !e.repeat && sync()}
               aria-label="Sync: restart the bar on beat 1"

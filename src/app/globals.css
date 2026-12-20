@@ -315,6 +315,50 @@ dialog.gruv-dialog[open] {
 .stage-actions {
   grid-area: actions;
 }
+/* The tempo number (and the count-in word) pops on every click; the downbeat pops a little harder. */
+@keyframes stage-pop {
+  from {
+    transform: scale(1.07);
+    opacity: 0.8;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes stage-pop-accent {
+  from {
+    transform: scale(1.15);
+    opacity: 0.7;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.stage-pop {
+  animation: stage-pop 150ms ease-out;
+}
+.stage-pop[data-accent] {
+  animation-name: stage-pop-accent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage-pop,
+  .stage-pop[data-accent] {
+    animation: none;
+  }
+}
+/* A song with bar notes adds a line under the beat bars. Measure the real height of the middle area and
+   shrink the tempo number to what is left, so the note is never pushed behind the buttons on a short screen. */
+.stage-middle[data-note] {
+  container-type: size;
+  --num: min(
+    calc((100cqw - 2 * var(--aw) - 2 * var(--gap)) / 1.9),
+    max(2.5rem, calc(100cqh - 30vh - 3.5rem)),
+    30vh,
+    24rem
+  );
+}
 .stage-next {
   grid-area: next;
 }

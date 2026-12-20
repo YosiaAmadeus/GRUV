@@ -6,7 +6,7 @@
 import { getServerSession } from "next-auth";
 import { authOptions, isAllowedEmail } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { LIMITS, parseId, parseSetlistName, parseTrackInput, parseTrackSettings } from "@/lib/validation";
+import { LIMITS, parseChartInput, parseId, parseSetlistName, parseTrackInput, parseTrackSettings } from "@/lib/validation";
 import type { ActionResult, SetlistWithTracks } from "@/lib/types";
 
 const NOT_SIGNED_IN = "Please sign in first.";
@@ -39,7 +39,13 @@ async function run<T>(fn: (userId: string) => Promise<ActionResult<T>>): Promise
   }
 }
 
-const tracksOrdered = { orderBy: [{ order: "asc" as const }, { createdAt: "asc" as const }] };
+const tracksOrdered = {
+  orderBy: [{ order: "asc" as const }, { createdAt: "asc" as const }],
+  include: {
+    notes: { orderBy: { bar: "asc" as const } },
+    sections: { orderBy: { order: "asc" as const } },
+  },
+};
 
 export async function getMySetlists(): Promise<ActionResult<SetlistWithTracks[]>> {
   return run(async (userId) =>
@@ -100,8 +106,11 @@ export async function duplicateSetlist(id: unknown): Promise<ActionResult<{ id: 
               beatUnit: t.beatUnit,
               subdivision: t.subdivision,
               countIn: t.countIn,
+              noteMode: t.noteMode,
               durationSec: t.durationSec,
               order: i,
+              notes: { create: t.notes.map((n) => ({ bar: n.bar, text: n.text })) },
+              sections: { create: t.sections.map((s) => ({ order: s.order, kind: s.kind, variant: s.variant, bars: s.bars })) },
             })),
           },
         },
@@ -170,6 +179,31 @@ export async function updateTrackSettings(trackId: unknown, settings: unknown): 
       data: parsed.value,
     });
     return count ? ok(null) : fail(NOT_FOUND);
+  });
+}
+
+/** Replace a song's chart sections and bar notes with these lists. */
+export async function saveTrackChart(trackId: unknown, input: unknown): Promise<ActionResult> {
+  const pid = parseId(trackId);
+  const parsed = parseChartInput(input);
+  if (!pid.ok) return fail(pid.error);
+  if (!parsed.ok) return fail(parsed.error);
+  return run(async (userId) => {
+    await prisma.$transaction(async (tx) => {
+      const track = await tx.track.findFirst({ where: { id: pid.value, setlist: { userId } }, select: { id: true } });
+      if (!track) throw new UserError(NOT_FOUND);
+      await tx.trackSection.deleteMany({ where: { trackId: track.id } });
+      await tx.trackNote.deleteMany({ where: { trackId: track.id } });
+      const { sections, notes, noteMode } = parsed.value;
+      await tx.track.update({ where: { id: track.id }, data: { noteMode } });
+      if (sections.length) {
+        await tx.trackSection.createMany({ data: sections.map((s, order) => ({ trackId: track.id, order, kind: s.kind, variant: s.variant ?? "", bars: s.bars })) });
+      }
+      if (notes.length) {
+        await tx.trackNote.createMany({ data: notes.map((n) => ({ trackId: track.id, bar: n.bar, text: n.text })) });
+      }
+    });
+    return ok(null);
   });
 }
 

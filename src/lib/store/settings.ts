@@ -12,6 +12,8 @@ export interface SettingsValues {
   defaultCountIn: boolean;
   /** How many bars the count-in lasts. One bar just counts every beat; two bars start with a half-time "intro" bar. */
   countInBars: 1 | 2;
+  /** When a song with a chart reaches its last bar, carry straight on with the next song in the setlist. */
+  autoAdvance: boolean;
   stageHighContrast: boolean;
   stageShowNext: boolean;
   /** Stage: the Exit button has to be held for a moment, so a stray touch can't leave the stage. */
@@ -27,6 +29,7 @@ export const DEFAULT_SETTINGS: SettingsValues = {
   defaultSubdivision: 1,
   defaultCountIn: false,
   countInBars: 2,
+  autoAdvance: true,
   stageHighContrast: true,
   stageShowNext: true,
   stageHoldToExit: true,
@@ -49,7 +52,7 @@ function sanitize(raw: unknown): Partial<SettingsValues> {
   }
   if (isSubdivision(r.defaultSubdivision)) out.defaultSubdivision = r.defaultSubdivision;
   if (r.countInBars === 1 || r.countInBars === 2) out.countInBars = r.countInBars;
-  for (const key of ["defaultCountIn", "stageHighContrast", "stageShowNext", "stageHoldToExit", "wakeLock"] as const) {
+  for (const key of ["defaultCountIn", "autoAdvance", "stageHighContrast", "stageShowNext", "stageHoldToExit", "wakeLock"] as const) {
     if (typeof r[key] === "boolean") out[key] = r[key] as boolean;
   }
   return out;
@@ -74,6 +77,7 @@ export const useSettings = create<SettingsState>()(
         defaultSubdivision: s.defaultSubdivision,
         defaultCountIn: s.defaultCountIn,
         countInBars: s.countInBars,
+        autoAdvance: s.autoAdvance,
         stageHighContrast: s.stageHighContrast,
         stageShowNext: s.stageShowNext,
         stageHoldToExit: s.stageHoldToExit,
