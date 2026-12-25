@@ -236,7 +236,10 @@ export const usePlayer = create<PlayerState>()(
         const s = get();
         const track = loadedTrack();
         const { countInBars } = useSettings.getState();
-        const inputs = [track, s.guideOff, s.countIn, countInBars];
+        // Compared by content: every save reloads the whole library, which hands out new song objects even when this
+        // song didn't change. Rebuilding the plan then would also forget that the chart's end was already answered.
+        const sections = track?.sections?.map((x) => `${x.kind}:${x.variant ?? ""}:${x.dynamic ?? ""}:${x.bars}`).join("|") ?? "";
+        const inputs = [track?.id ?? null, track?.noteMode ?? null, sections, s.guideOff, s.countIn, countInBars];
         if (inputs.length === planInputs.length && inputs.every((v, i) => v === planInputs[i])) return;
         planInputs = inputs;
         // Spoken cues and the end of the chart only follow songs that count bars, and only until the song has been interrupted.

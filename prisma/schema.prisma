@@ -125,10 +125,13 @@ model TrackSection {
   trackId String
   track   Track  @relation(fields: [trackId], references: [id], onDelete: Cascade)
   order   Int
+  /// A part (Verse, Chorus ...), or a dynamic (All In, Build Up ...) when the section is only that.
   kind    String @db.VarChar(20)
   /// "" or a letter (A to D) that tells apart the parts of one numbered section: Verse 2A, Verse 2B.
   variant String @default("") @db.VarChar(2)
-  /// 0 for a free part (Worship, Prayer).
+  /// "" or the dynamic said together with the part: "Verse 2, all in". Always "" when `kind` is a dynamic itself.
+  dynamic String @default("") @db.VarChar(20)
+  /// 0 for a free part (Worship).
   bars    Int
 
   @@index([trackId])

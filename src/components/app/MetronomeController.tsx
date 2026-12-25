@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { getEngine } from "@/lib/audio/engine";
+import { installBackButton } from "@/lib/backButton";
 import { useInstall, type BeforeInstallPromptEvent } from "@/lib/store/install";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
@@ -41,6 +42,10 @@ export function MetronomeController() {
       });
     });
   }, []);
+
+  // The phone's Back button closes the Stage, and can't leave GRUV by accident: it takes two presses, and none while the
+  // metronome plays. After the effect above, so it starts from the Stage as it was restored.
+  useEffect(() => installBackButton(), []);
 
   // The count-in length lives in Settings but is played by the engine.
   useEffect(

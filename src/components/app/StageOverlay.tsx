@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { ChevronLeft, ChevronRight, Eye, EyeOff, Minimize2, Play, RefreshCw, Square, Volume2, VolumeX } from "lucide-react";
 import { BeatBars } from "@/components/app/BeatBars";
 import { CueBadge } from "@/components/app/CueBadge";
@@ -19,7 +19,12 @@ import { useUi } from "@/lib/store/ui";
 // in their own column on short landscape screens) is decided by .stage-grid in globals.css.
 // Big on purpose: as tall as the tempo number and wide enough to hit without looking, mid-song.
 const arrowButton =
-  "grid h-(--num) min-h-14 w-(--aw) shrink-0 place-items-center rounded-2xl border border-border bg-surface touch-manipulation transition-colors hover:bg-accent active:bg-accent disabled:opacity-30 disabled:hover:bg-surface";
+  "grid h-(--num) min-h-11 w-(--aw) shrink-0 place-items-center rounded-2xl border border-border bg-surface touch-manipulation transition-colors hover:bg-accent active:bg-accent disabled:opacity-30 disabled:hover:bg-surface";
+// Bar notes: a short one fits on one line, a long one (up to 50 characters) on two. Sized from the height and the width of
+// the screen, so a phone shows the whole note and a phone on its side still has room for it under the beat bars.
+const noteShort = "text-[clamp(1rem,min(4vh,8vw),2.75rem)]";
+const noteLong = "text-[clamp(0.9375rem,min(3vh,6vw),2.25rem)]";
+const noteSize = (text: string | undefined) => ((text?.length ?? 0) > 20 ? noteLong : noteShort);
 const arrowIcon = "size-[clamp(1.75rem,min(8vw,9vh),3rem)]";
 // Written out in full (not built from pieces) so Tailwind can see the class names.
 const playButton =
@@ -29,6 +34,44 @@ const secondaryButton =
 const icon = "size-[clamp(1.25rem,4.5vh,2rem)] shrink-0";
 
 const HOLD_MS = 1000;
+
+/**
+ * Works out how much height the middle area has left for the tempo row once its other lines (status, beat bars, bar
+ * note, next note) have their space, and hands it to CSS as --room. The tempo number and the arrows never grow past it,
+ * so on a short screen the number gets smaller instead of pushing the bar note out of sight.
+ */
+function useTempoRoom(middle: RefObject<HTMLDivElement | null>, tempo: RefObject<HTMLDivElement | null>) {
+  useLayoutEffect(() => {
+    const box = middle.current;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const rows = Array.from(box.children);
+      let taken = 0;
+      for (const row of rows) if (row !== tempo.current) taken += row.getBoundingClientRect().height;
+      const gap = parseFloat(getComputedStyle(box).rowGap) || 0;
+      const room = box.clientHeight - taken - gap * Math.max(0, rows.length - 1);
+      box.style.setProperty("--room", `${Math.max(0, Math.floor(room))}px`);
+    };
+    const sizes = new ResizeObserver(measure);
+    const watch = () => {
+      sizes.disconnect();
+      sizes.observe(box);
+      for (const row of Array.from(box.children)) if (row !== tempo.current) sizes.observe(row);
+    };
+    // Lines come and go (a note, the next note), so the rows being watched are renewed whenever they change.
+    const rowsChange = new MutationObserver(() => {
+      watch();
+      measure();
+    });
+    rowsChange.observe(box, { childList: true });
+    watch();
+    measure();
+    return () => {
+      sizes.disconnect();
+      rowsChange.disconnect();
+    };
+  }, [middle, tempo]);
+}
 
 /**
  * Leaves the stage. With `hold` the button has to be held down for a second (a fill shows the progress), so a
@@ -120,13 +163,19 @@ export function StageOverlay() {
   // Stage is on screen, so the pages hidden during a refresh restore can come back (hidden behind it).
   useEffect(() => document.documentElement.removeAttribute("data-stage-restore"), []);
   const { setlist, track, index, next, prev } = useCurrentTrack();
+  const middleRef = useRef<HTMLDivElement>(null);
+  const tempoRef = useRef<HTMLDivElement>(null);
+  useTempoRoom(middleRef, tempoRef);
 
   const counting = playing && position?.countIn;
   // Two bars before a new section the spoken cue is shown too: its name, then the beats counted out.
   const cueing = playing && !!position?.cueing;
   const display = counting ? (position?.countText ?? "•") : cueing && position?.cueText ? position.cueText : String(bpm);
-  // Long count-in words ("INTRO") shrink so they still fit between the arrows.
-  const fit = display.length <= 3 ? 1 : 3 / display.length;
+  // Long words ("INTRO", "PRE-CHORUS 2A") shrink so they still fit between the arrows. A cue with a dynamic ("VERSE 2" and
+  // "ALL IN") has a line for each, so it also shrinks to fit two lines in the height of the number.
+  const lines = display.split("\n");
+  const longest = Math.max(...lines.map((line) => line.length));
+  const fit = Math.min(longest <= 3 ? 1 : 3 / longest, 1 / lines.length);
   // Notes. The count-in note shows from the start of the spoken cue until the song starts (and while stopped, when the
   // count-in is on). A song without any notes shows no line at all; one with notes shows "..." where nothing applies yet.
   //  - Follow the bars: the note for the current bar stays until the next one, and the next one is shown small under it.
@@ -198,11 +247,13 @@ export function StageOverlay() {
         </div>
         <ExitButton hold={holdToExit} onExit={() => setStage(false)} />
 
-        <div data-note={hasNotes || undefined} className="stage-middle flex min-h-0 flex-col items-center justify-center gap-[clamp(0.25rem,2vh,1.5rem)]">
+        {/* Every line keeps its own height (a clipped note would otherwise be squeezed away first); only the tempo row adapts, through --room. */}
+        <div ref={middleRef} className="stage-middle flex min-h-0 flex-col items-center justify-center gap-[clamp(0.25rem,2vh,1.5rem)] *:shrink-0">
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
             <span className="flex items-center gap-3">
               <span className={cn("size-3 shrink-0 rounded-full", playing ? "glow bg-primary" : "bg-muted-foreground/40")} />
-              <span className="tabular font-mono text-sm font-bold sm:text-lg">
+              {/* Stays small on a phone on its side, where every line of height goes to the tempo and the note. */}
+              <span className="tabular font-mono text-sm font-bold sm:[@media(min-height:481px)]:text-lg">
                 {counting
                   ? `COUNT-IN · ${sigLabel(beats, unit)}`
                   : playing && position
@@ -221,7 +272,7 @@ export function StageOverlay() {
                 title={guideOff ? (playing ? "The guide stays off for the rest of the song" : "Begin the song from the top again, with the count-in and the guide") : "Switch the chart labels and notes off for the rest of the song"}
                 onClick={guideOff ? startOver : turnGuideOff}
                 className={cn(
-                  "inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-bold touch-manipulation transition-colors",
+                  "inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-bold touch-manipulation transition-colors [@media(orientation:landscape)_and_(max-height:480px)]:h-8",
                   guideOff ? "border-warning text-warning" : "border-border bg-surface-2 text-muted-foreground hover:bg-accent",
                 )}
               >
@@ -232,7 +283,7 @@ export function StageOverlay() {
           </div>
 
           {/* Previous / tempo / next share one row, so the arrows sit level with the number. */}
-          <div className="flex w-full max-w-5xl items-center justify-between gap-(--gap)">
+          <div ref={tempoRef} className="flex w-full max-w-5xl items-center justify-between gap-(--gap)">
             <button type="button" disabled={!prev} onClick={() => step(-1)} aria-label="Previous song" className={arrowButton}>
               <ChevronLeft className={arrowIcon} strokeWidth={2.5} />
             </button>
@@ -240,7 +291,7 @@ export function StageOverlay() {
               <div
                 // A new key on every click restarts the little pop, so the number (or the spoken count-in word) beats with the metronome.
                 key={playing && position ? `${position.countIn ? "c" : "s"}${position.bar}-${position.beat}-${position.sub}` : "idle"}
-                className={cn("tabular font-mono font-extrabold leading-none", playing && position && "stage-pop", (counting || cueing) && "text-warning")}
+                className={cn("tabular font-mono font-extrabold leading-none whitespace-pre-line", playing && position && "stage-pop", (counting || cueing) && "text-warning")}
                 data-accent={playing && position && position.beat === 0 && position.sub === 0 ? "" : undefined}
                 style={{ fontSize: `calc(var(--num) * ${fit})` }}
                 aria-live="off"
@@ -270,7 +321,7 @@ export function StageOverlay() {
                 onClick={() => stepNote(1, tapNotes.length)}
                 className={cn(
                   "line-clamp-2 min-h-11 min-w-0 flex-1 rounded-xl text-balance break-words px-2 text-center font-display font-bold leading-tight touch-manipulation",
-                  (barNote?.text.length ?? 0) > 20 ? "text-[clamp(1rem,3.8vh,2.25rem)]" : "text-[clamp(1.25rem,5vh,3rem)]",
+                  noteSize(barNote?.text),
                   barNote ? "text-foreground" : "text-muted-foreground/60",
                 )}
               >
@@ -287,7 +338,7 @@ export function StageOverlay() {
               // Short notes are big; longer ones step down and may wrap to a second line (never beyond two).
               className={cn(
                 "line-clamp-2 w-full max-w-3xl text-balance break-words text-center font-display font-bold leading-tight",
-                (barNote?.text.length ?? 0) > 20 ? "text-[clamp(1rem,3.8vh,2.25rem)]" : "text-[clamp(1.25rem,5vh,3rem)]",
+                noteSize(barNote?.text),
                 barNote ? "text-foreground" : "text-muted-foreground/60",
               )}
             >
@@ -297,7 +348,7 @@ export function StageOverlay() {
           {upcoming && (
             <div
               className={cn(
-                "line-clamp-1 w-full max-w-3xl text-center text-[clamp(0.875rem,2.6vh,1.5rem)] font-semibold leading-tight",
+                "line-clamp-1 w-full max-w-3xl text-center text-[clamp(0.8125rem,2.2vh,1.25rem)] font-semibold leading-tight",
                 soon ? "text-primary" : "text-muted-foreground/70",
               )}
             >

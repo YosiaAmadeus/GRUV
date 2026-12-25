@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/Field";
 import { formatDuration, sigLabel } from "@/lib/music";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
+import { PLAYING_SONG_LOCKED, isPlayingTrack, usePlayingTrackId } from "@/lib/store/selectors";
+import { toast } from "@/lib/store/toast";
 import type { Track } from "@/lib/types";
 
 function Content() {
@@ -18,6 +20,7 @@ function Content() {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Track | null>(null);
   const [toDelete, setToDelete] = useState<Track | null>(null);
+  const playingTrackId = usePlayingTrackId();
 
   const rows = useMemo(() => {
     const all = lib.setlists.flatMap((s) => s.tracks.map((t) => ({ track: t, setlistId: s.id, setlistName: s.name })));
@@ -60,10 +63,26 @@ function Content() {
                 <Button variant="ghost" size="icon" aria-label={`Play ${t.title}`} onClick={() => play(setlistId, t.id)}>
                   <Play />
                 </Button>
-                <Button variant="ghost" size="icon" aria-label={`Edit ${t.title}`} onClick={() => setEditing(t)}>
+                {/* The song that is playing can't be changed until the metronome stops; a tap says so instead. */}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Edit ${t.title}`}
+                  aria-disabled={t.id === playingTrackId || undefined}
+                  title={t.id === playingTrackId ? PLAYING_SONG_LOCKED : undefined}
+                  onClick={() => (t.id === playingTrackId ? toast.info(PLAYING_SONG_LOCKED) : setEditing(t))}
+                >
                   <Pencil />
                 </Button>
-                <Button variant="ghost" size="icon" aria-label={`Delete ${t.title}`} className="text-stop" onClick={() => setToDelete(t)}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Delete ${t.title}`}
+                  aria-disabled={t.id === playingTrackId || undefined}
+                  title={t.id === playingTrackId ? PLAYING_SONG_LOCKED : undefined}
+                  className="text-stop"
+                  onClick={() => (t.id === playingTrackId ? toast.info(PLAYING_SONG_LOCKED) : setToDelete(t))}
+                >
                   <Trash2 />
                 </Button>
               </div>
@@ -80,6 +99,10 @@ function Content() {
         busy={lib.pending}
         onClose={() => setToDelete(null)}
         onConfirm={async () => {
+          if (toDelete && isPlayingTrack(toDelete.id)) {
+            toast.info(PLAYING_SONG_LOCKED);
+            return setToDelete(null);
+          }
           if (toDelete && (await lib.deleteTrack(toDelete.id))) setToDelete(null);
         }}
       />

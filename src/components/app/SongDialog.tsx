@@ -18,6 +18,7 @@ import {
   subdivisionsFor,
 } from "@/lib/music";
 import { usePlayer } from "@/lib/store/player";
+import { PLAYING_SONG_LOCKED } from "@/lib/store/selectors";
 import { useSettings } from "@/lib/store/settings";
 import type { Track } from "@/lib/types";
 import { LIMITS, parseTrackInput, type TrackInput } from "@/lib/validation";
@@ -108,11 +109,13 @@ function SongForm({
   const [form, setForm] = useState<FormState>(() => (track ? fromTrack(track) : prefillFromPlayer ? fromPlayer(fromDefaults()) : fromDefaults()));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // The song can start playing while this is open (the setlist moves on to it by itself), and then it can't be saved until it stops.
+  const locked = usePlayer((s) => !!track && s.playing && s.currentTrackId === track.id);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (saving) return;
+    if (saving || locked) return;
     const sig = parseSig(form.sig);
     const totalSeconds = (Number(form.minutes) || 0) * 60 + (Number(form.seconds) || 0);
     const parsed = parseTrackInput({
@@ -228,12 +231,17 @@ function SongForm({
           {error}
         </p>
       )}
+      {locked && (
+        <p role="status" className="text-sm font-semibold text-warning">
+          {PLAYING_SONG_LOCKED}
+        </p>
+      )}
 
       <div className="flex gap-2 sm:justify-end">
         <Button variant="surface" size="lg" className="flex-1 sm:flex-none" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" size="lg" className="flex-1 sm:flex-none" disabled={saving || !form.title.trim()}>
+        <Button type="submit" size="lg" className="flex-1 sm:flex-none" disabled={saving || locked || !form.title.trim()}>
           {saving ? <LoaderCircle className="animate-spin" /> : track ? "Save" : "Add song"}
         </Button>
       </div>

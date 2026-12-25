@@ -12,6 +12,15 @@ import { Input } from "@/components/ui/Field";
 import { cn } from "@/lib/cn";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
+import {
+  PLAYING_SETLIST_LOCKED,
+  PLAYING_SONG_LOCKED,
+  isPlayingSetlist,
+  isPlayingTrack,
+  usePlayingSetlistId,
+  usePlayingTrackId,
+} from "@/lib/store/selectors";
+import { toast } from "@/lib/store/toast";
 import type { Track } from "@/lib/types";
 import { LIMITS } from "@/lib/validation";
 
@@ -51,6 +60,8 @@ function Content() {
   const selectSetlist = usePlayer((s) => s.selectSetlist);
   const loadTrack = usePlayer((s) => s.loadTrack);
   const playing = usePlayer((s) => s.playing);
+  const playingTrackId = usePlayingTrackId();
+  const playingSetlistId = usePlayingSetlistId();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialog>(null);
@@ -134,7 +145,18 @@ function Content() {
                   <Button variant="surface" size="sm" disabled={atSetlistLimit || lib.pending} onClick={() => void lib.duplicateSetlist(selected.id)} title={atSetlistLimit ? `Limit of ${LIMITS.setlists} setlists reached` : undefined}>
                     <Copy /> Duplicate
                   </Button>
-                  <Button variant="surface" size="sm" className="text-stop" onClick={() => setToDelete({ kind: "setlist", id: selected.id, label: selected.name })}>
+                  <Button
+                    variant="surface"
+                    size="sm"
+                    className="text-stop"
+                    aria-disabled={selected.id === playingSetlistId || undefined}
+                    title={selected.id === playingSetlistId ? PLAYING_SETLIST_LOCKED : undefined}
+                    onClick={() =>
+                      selected.id === playingSetlistId
+                        ? toast.info(PLAYING_SETLIST_LOCKED)
+                        : setToDelete({ kind: "setlist", id: selected.id, label: selected.name })
+                    }
+                  >
                     <Trash2 /> Delete
                   </Button>
                 </div>
@@ -145,6 +167,7 @@ function Content() {
               ) : (
                 <SortableTrackList
                   tracks={selected.tracks}
+                  lockedId={playingTrackId}
                   onReorder={(ids) => void lib.reorderTracks(selected.id, ids)}
                   onPlay={(t) => playSetlist(selected.id, t.id)}
                   onEdit={(t) => setSongDialog({ track: t })}
@@ -204,6 +227,12 @@ function Content() {
         onClose={() => setToDelete(null)}
         onConfirm={async () => {
           if (!toDelete) return;
+          // The metronome may have started (or moved on to this song) while the question was open.
+          const busy = toDelete.kind === "setlist" ? isPlayingSetlist(toDelete.id) : isPlayingTrack(toDelete.id);
+          if (busy) {
+            toast.info(toDelete.kind === "setlist" ? PLAYING_SETLIST_LOCKED : PLAYING_SONG_LOCKED);
+            return setToDelete(null);
+          }
           const ok = toDelete.kind === "setlist" ? await lib.deleteSetlist(toDelete.id) : await lib.deleteTrack(toDelete.id);
           if (ok) setToDelete(null);
         }}

@@ -7,18 +7,23 @@ import { GripVertical, NotebookPen, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
 import { formatDuration, sigLabel } from "@/lib/music";
+import { PLAYING_SONG_LOCKED } from "@/lib/store/selectors";
+import { toast } from "@/lib/store/toast";
 import type { Track } from "@/lib/types";
 
 interface RowProps {
   track: Track;
   index: number;
+  /** The song is playing: its chart, details and delete stay shut (a tap says why) until the metronome stops. */
+  locked: boolean;
   onPlay: (track: Track) => void;
   onEdit: (track: Track) => void;
   onNotes: (track: Track) => void;
   onDelete: (track: Track) => void;
 }
 
-function Row({ track, index, onPlay, onEdit, onNotes, onDelete }: RowProps) {
+function Row({ track, index, locked, onPlay, onEdit, onNotes, onDelete }: RowProps) {
+  const guard = (run: (track: Track) => void) => () => (locked ? toast.info(PLAYING_SONG_LOCKED) : run(track));
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: track.id });
   // Move vertically only, and never stretch the row while it is being dragged.
   const style = { transform: CSS.Transform.toString(transform ? { ...transform, x: 0, scaleX: 1, scaleY: 1 } : null), transition };
@@ -52,13 +57,36 @@ function Row({ track, index, onPlay, onEdit, onNotes, onDelete }: RowProps) {
         </span>
       </button>
       <div className="flex shrink-0 items-center">
-        <Button variant="ghost" size="icon" aria-label={`Chart and notes for ${track.title}`} title="Chart and bar notes" className={track.sections?.length || track.notes?.length ? "text-primary" : undefined} onClick={() => onNotes(track)}>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={`Chart and notes for ${track.title}`}
+          aria-disabled={locked || undefined}
+          title={locked ? PLAYING_SONG_LOCKED : "Chart and bar notes"}
+          className={track.sections?.length || track.notes?.length ? "text-primary" : undefined}
+          onClick={guard(onNotes)}
+        >
           <NotebookPen />
         </Button>
-        <Button variant="ghost" size="icon" aria-label={`Edit ${track.title}`} onClick={() => onEdit(track)}>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={`Edit ${track.title}`}
+          aria-disabled={locked || undefined}
+          title={locked ? PLAYING_SONG_LOCKED : undefined}
+          onClick={guard(onEdit)}
+        >
           <Pencil />
         </Button>
-        <Button variant="ghost" size="icon" aria-label={`Delete ${track.title}`} className="text-stop" onClick={() => onDelete(track)}>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={`Delete ${track.title}`}
+          aria-disabled={locked || undefined}
+          title={locked ? PLAYING_SONG_LOCKED : undefined}
+          className="text-stop"
+          onClick={guard(onDelete)}
+        >
           <Trash2 />
         </Button>
       </div>
@@ -69,6 +97,7 @@ function Row({ track, index, onPlay, onEdit, onNotes, onDelete }: RowProps) {
 /** The songs of a setlist, reorderable by dragging the handle (mouse, touch) or with the keyboard. */
 export function SortableTrackList({
   tracks,
+  lockedId,
   onReorder,
   onPlay,
   onEdit,
@@ -76,6 +105,8 @@ export function SortableTrackList({
   onDelete,
 }: {
   tracks: Track[];
+  /** The song that is playing, which can't be changed until the metronome stops. */
+  lockedId: string | null;
   onReorder: (orderedIds: string[]) => void;
   onPlay: (track: Track) => void;
   onEdit: (track: Track) => void;
@@ -101,7 +132,7 @@ export function SortableTrackList({
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>
         <ol className="mt-4 flex flex-col gap-1">
           {tracks.map((t, i) => (
-            <Row key={t.id} track={t} index={i} onPlay={onPlay} onEdit={onEdit} onNotes={onNotes} onDelete={onDelete} />
+            <Row key={t.id} track={t} index={i} locked={t.id === lockedId} onPlay={onPlay} onEdit={onEdit} onNotes={onNotes} onDelete={onDelete} />
           ))}
         </ol>
       </SortableContext>

@@ -39,13 +39,16 @@ export function BeatBars({
           <div
             key={i}
             className={cn(
-              "min-w-0 flex-1 rounded-lg border transition-[background-color,box-shadow] duration-75",
+              // The light comes on at once, right with the click, and only fades on the way out.
+              "min-w-0 flex-1 rounded-lg border",
+              active ? "transition-none" : "transition-[background-color,box-shadow] duration-100",
               size === "lg" ? "max-w-32" : "max-w-20",
+              // On a short landscape screen (a phone on its side) the bars are lower, to leave room for the bar note under them.
               first
-                ? size === "lg" ? "h-[clamp(2.5rem,16vh,8rem)]" : "h-16"
+                ? size === "lg" ? "h-[clamp(2.5rem,16vh,8rem)] [@media(orientation:landscape)_and_(max-height:480px)]:h-[clamp(1.75rem,11vh,8rem)]" : "h-16"
                 : accent
-                  ? size === "lg" ? "h-[clamp(2rem,12vh,6rem)]" : "h-12"
-                  : size === "lg" ? "h-[clamp(1.5rem,9vh,5rem)]" : "h-10",
+                  ? size === "lg" ? "h-[clamp(2rem,12vh,6rem)] [@media(orientation:landscape)_and_(max-height:480px)]:h-[clamp(1.5rem,8vh,6rem)]" : "h-12"
+                  : size === "lg" ? "h-[clamp(1.5rem,9vh,5rem)] [@media(orientation:landscape)_and_(max-height:480px)]:h-[clamp(1.25rem,6vh,5rem)]" : "h-10",
               active
                 ? first
                   ? "glow border-primary bg-primary"

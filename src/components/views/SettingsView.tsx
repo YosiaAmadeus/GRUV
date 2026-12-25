@@ -256,7 +256,7 @@ export function SettingsView() {
         <Row
           id="def-cue"
           title="Count-in cue"
-          description="Counts you in out loud before the click. Off: no counting, just the click. Free Tempo and new songs start with this."
+          description="Counts you in out loud before the click, and in a song with a chart, calls out each section just before it comes. Off: no counting, just the click. Free Tempo and new songs start with this."
         >
           <div className="flex items-center justify-between gap-3 sm:justify-end">
             <Button
@@ -278,7 +278,11 @@ export function SettingsView() {
             />
           </div>
         </Row>
-        <Row id="count-bars" title="Count-in length" description="How many bars it counts before the click starts.">
+        <Row
+          id="count-bars"
+          title="Count-in length"
+          description="How many bars it counts before the click starts. Two bars open with a word: the first section of the song's chart, like “Verse”, or “Intro” when it has no chart."
+        >
           <Select
             id="count-bars"
             className="h-11"
@@ -311,7 +315,11 @@ export function SettingsView() {
         <Row id="stage-next" title="Show next song" description="Show the upcoming song and its tempo. Only when a setlist is loaded.">
           <Switch id="stage-next" checked={s.stageShowNext} onCheckedChange={(v) => s.update({ stageShowNext: v })} />
         </Row>
-        <Row id="stage-hold" title="Hold to exit" description="Hold the Exit button for a second to leave the stage, so a stray touch can't.">
+        <Row
+          id="stage-hold"
+          title="Hold to exit"
+          description="Hold the Exit button for a second to leave the stage, so a stray touch can't. While a song plays, the phone's Back button doesn't leave the stage either."
+        >
           <Switch id="stage-hold" checked={s.stageHoldToExit} onCheckedChange={(v) => s.update({ stageHoldToExit: v })} />
         </Row>
         <Row id="wake-lock" title="Keep screen awake" description="While playing and on the stage screen.">
@@ -331,7 +339,7 @@ export function SettingsView() {
           </div>
           <p className="text-sm font-semibold">Stage-Ready Chart Sequencer</p>
           <p className="text-sm text-muted-foreground">
-            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone. Lay out each song as sections like Verse and Chorus, and pin a note to any bar, like &ldquo;Drum fill&rdquo;. The stage shows where you are and the note when the song gets there. With the count-in cue on, the metronome also says the name of the next section (&ldquo;Verse 2A&rdquo;) two bars before it, then counts you in, and when a chart ends it can move straight on to the next song.
+            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone. Lay out each song as sections like Verse and Chorus, give a section a dynamic like All In or Build Up, and pin a note to any bar, like &ldquo;Drum fill&rdquo;. The stage shows where you are and the note when the song gets there. With the count-in cue on, a two-bar count-in opens with the first section of the chart, so a song that starts with a verse is counted in with &ldquo;Verse&rdquo;. After that the metronome says each next section and its dynamic (&ldquo;Verse 2A, all in&rdquo;) two bars before it, then counts you in, and when a chart ends it can move straight on to the next song. The phone&apos;s Back button won&apos;t close GRUV by accident: it takes two presses, and while the metronome plays it won&apos;t close GRUV at all. The song that is playing, its chart included, can&apos;t be changed until you stop it.
           </p>
           <p className="text-xs text-muted-foreground">Made by Yosia Amadeus.</p>
         </div>

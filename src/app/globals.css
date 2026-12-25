@@ -299,17 +299,20 @@ dialog.gruv-dialog[open] {
 .stage-middle {
   grid-area: middle;
   /* Size the tempo row from the width this column really has (it is narrower when the actions sit beside it),
-     so the number always fits between the two arrows. */
+     so the number always fits between the two arrows. It is also never taller than the height the other lines
+     of this area leave over (--room, measured in StageOverlay), so on a short screen the number shrinks instead
+     of pushing the bar note out of sight. */
   container-type: inline-size;
   --aw: clamp(3.25rem, 14cqw, 7rem); /* arrow width */
   --gap: clamp(0.5rem, 2cqw, 2rem);
-  --num: min(calc((100cqw - 2 * var(--aw) - 2 * var(--gap)) / 1.9), 30vh, 24rem); /* tempo font size, also the arrow height */
+  /* tempo font size, also the arrow height */
+  --num: min(calc((100cqw - 2 * var(--aw) - 2 * var(--gap)) / 1.9), max(2.75rem, var(--room, 30vh)), 30vh, 24rem);
 }
 @supports not (width: 1cqw) {
   .stage-middle {
     --aw: clamp(3.25rem, 14vw, 7rem);
     --gap: clamp(0.5rem, 2vw, 2rem);
-    --num: min(calc((100vw - 2 * var(--aw) - 2 * var(--gap) - 3rem) / 1.9), 30vh, 24rem);
+    --num: min(calc((100vw - 2 * var(--aw) - 2 * var(--gap) - 3rem) / 1.9), max(2.75rem, var(--room, 30vh)), 30vh, 24rem);
   }
 }
 .stage-actions {
@@ -347,17 +350,6 @@ dialog.gruv-dialog[open] {
   .stage-pop[data-accent] {
     animation: none;
   }
-}
-/* A song with bar notes adds a line under the beat bars. Measure the real height of the middle area and
-   shrink the tempo number to what is left, so the note is never pushed behind the buttons on a short screen. */
-.stage-middle[data-note] {
-  container-type: size;
-  --num: min(
-    calc((100cqw - 2 * var(--aw) - 2 * var(--gap)) / 1.9),
-    max(2.5rem, calc(100cqh - 30vh - 3.5rem)),
-    30vh,
-    24rem
-  );
 }
 .stage-next {
   grid-area: next;

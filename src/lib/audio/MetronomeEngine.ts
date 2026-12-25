@@ -1,4 +1,4 @@
-import { cuePhraseWords, MAX_SPOKEN_NUMBER, SECTION_KINDS, type BarCue, type CuePlan } from "../chart";
+import { cuePhrases, MAX_SPOKEN_NUMBER, SECTION_KINDS, type BarCue, type CuePlan, type CueSay } from "../chart";
 import { beatClickOffsets, meterInfo, type MeterInfo, type SoundKit } from "../music";
 import { SAMPLE_KITS } from "../soundSamples";
 
@@ -13,7 +13,7 @@ export interface TickEvent {
   /** 1-based bar number. During the count-in this is the count-in bar (1 or 2). */
   bar: number;
   countIn: boolean;
-  /** Count-in word shown on screen ("INTRO", "2", "•"); null outside the count-in. */
+  /** Count-in word shown on screen ("INTRO", or the song's first section "VERSE", then "2", "•"); null outside the count-in. */
   countText: string | null;
   /** True on the two bars that lead into the next section, while its name is said and the beats are counted. */
   cueing: boolean;
@@ -33,6 +33,8 @@ const TICK_MS = 25;
 const LOOKAHEAD_VISIBLE = 0.1; // seconds of audio scheduled ahead while the page is visible
 const LOOKAHEAD_HIDDEN = 1.5; // background timers can be throttled to ~1s, so schedule further ahead
 const MAX_VISUAL_QUEUE = 256;
+/** About how long a frame takes from being drawn to being on screen (seconds); the beat lights are shown this much ahead. */
+const DISPLAY_LEAD = 0.02;
 
 const TICKER_SOURCE =
   "var id=null;onmessage=function(e){if(e.data==='start'){if(id===null)id=setInterval(function(){postMessage(0)}," +
@@ -98,6 +100,8 @@ const VOCAL_FILES = [
 
 /** A count beat that falls this close to the end of the section name still plays (the name's tail is quiet). */
 const PHRASE_TAIL = 0.04;
+/** The breath between a section's name and its dynamic, like a comma: "Verse two A, all in". */
+const PHRASE_GAP = 0.1;
 
 export class MetronomeEngine {
   private ctx: AudioContext | null = null;
@@ -140,6 +144,8 @@ export class MetronomeEngine {
   private chartDone = false;
   /** Audio time at which the phrase that names the next section is over (the count must not talk over it). */
   private phraseEnd = 0;
+  /** The first section as the count-in that is playing named it ("VERSE"), or null when it said "Intro" or nothing. */
+  private countInName: string | null = null;
   private onChartEnd: (() => ChartEnd) | null = null;
   private onFinished: (() => void) | null = null;
 
@@ -303,7 +309,7 @@ export class MetronomeEngine {
 
   /** The spoken cues and chart end to follow (counted in song bars from 1), or null for none. */
   setCuePlan(plan: CuePlan | null) {
-    this.plan = plan && (plan.bars.size > 0 || plan.endBar > 0) ? plan : null;
+    this.plan = plan && (plan.bars.size > 0 || plan.endBar > 0 || plan.opening) ? plan : null;
     this.chartDone = false;
   }
 
@@ -687,7 +693,7 @@ export class MetronomeEngine {
       countIn: false,
       countText: null,
       cueing: !!cue,
-      cueText: cue ? this.cueText(cue, this.currentBeat + 1) : null,
+      cueText: cue ? this.cueText(cue, this.currentBeat + 1, time) : null,
     });
 
     if (this.stepForward()) this.currentBar++;
@@ -712,17 +718,14 @@ export class MetronomeEngine {
     return true;
   }
 
-  /** The words a cue bar says, by beat (1-based): the section name as one recording ("Verse two A") on beat 1, or the beats counted out. */
+  /**
+   * The words a cue bar says, by beat (1-based): the section name ("Verse two A") and its dynamic ("all in") on beat 1,
+   * or the beats counted out.
+   */
   private playBarCue(time: number, cue: BarCue, beatInBar: number) {
     const beats = this.meter.beatLengths.length;
     if (cue.say && beatInBar === 1) {
-      // "Verse two" is one recording; a letter ("A") follows straight after it. A name with no recording is skipped.
-      let end = time;
-      for (const word of cuePhraseWords(cue.say)) {
-        const buffer = this.vocalBuffers[word];
-        if (buffer) end = this.playSpeech(end, buffer);
-      }
-      this.phraseEnd = end;
+      this.phraseEnd = this.sayName(time, cue.say);
       return;
     }
     // With a one-bar cue the count follows the name, so a beat that falls inside the name is left out.
@@ -732,10 +735,47 @@ export class MetronomeEngine {
     }
   }
 
-  /** What the cue shows on screen on this beat. */
-  private cueText(cue: BarCue, beatInBar: number): string {
-    if (cue.say && (!cue.count || beatInBar === 1)) return cue.say.label.toUpperCase();
+  /**
+   * What the cue shows on screen on this beat: the name (with its dynamic on a second line) while it is being said, then
+   * the beat. On a one-bar cue a beat that the count leaves out, because the name is still being said, keeps the name.
+   */
+  private cueText(cue: BarCue, beatInBar: number, time: number): string {
+    if (cue.say && (!cue.count || beatInBar === 1 || time < this.phraseEnd - PHRASE_TAIL)) return cue.say.lines.join("\n").toUpperCase();
     return String(beatInBar);
+  }
+
+  /**
+   * Say a section's name from `time` on, then its dynamic after a short breath ("Verse two A", "all in"). "Verse two" is
+   * one recording and a letter ("A") follows straight after it; a word with no recording is skipped. Returns when it is over.
+   */
+  private sayName(time: number, say: CueSay): number {
+    let end = time;
+    cuePhrases(say).forEach((words, i) => {
+      if (i > 0 && end > time) end += PHRASE_GAP;
+      for (const word of words) {
+        const buffer = this.vocalBuffers[word];
+        if (buffer) end = this.playSpeech(end, buffer);
+      }
+    });
+    return end;
+  }
+
+  /**
+   * Say one beat of the count-in and return what the screen shows for it. A song with a chart is counted in with the name
+   * of its first section in place of "Intro" ("Verse, 2, 1 2 3 4"); a beat that falls while that name is still being said
+   * says nothing and keeps the name on screen, like a section cue does. A one-bar count-in only counts: it has no room for a name.
+   */
+  private sayCountIn(time: number, beats: number, wordBar: number, beatInBar: number): string {
+    const opening = this.plan?.opening;
+    if (opening && wordBar === 1 && beatInBar === 1) {
+      this.phraseEnd = this.sayName(time, opening);
+      this.countInName = opening.lines.join("\n").toUpperCase();
+      return this.countInName;
+    }
+    if (this.countInName && time < this.phraseEnd - PHRASE_TAIL) return this.countInName;
+    const { vocalKey, word } = countInWord(beats, wordBar, beatInBar);
+    if (vocalKey) this.playVocalCount(time, vocalKey, wordBar === 1);
+    return word;
   }
 
   /** Count-in (one or two bars). Vocals and on-screen words only on main beats; other clicks are ghost notes. */
@@ -753,11 +793,15 @@ export class MetronomeEngine {
     const offsets = this.clickOffsets(countBeat);
     const slot = Math.floor(this.meter.beatStarts[countBeat] + offsets[this.currentSub]);
 
+    if (this.countInBeatIndex === 0 && this.currentSub === 0) {
+      // A new count-in: a cue that a stop or a change of song cut off is not being said any more.
+      this.phraseEnd = 0;
+      this.countInName = null;
+    }
     if (this.currentSub === 0) {
-      const { vocalKey, word } = countInWord(beats, wordBar, beatInBar);
       this.playSoundKit(time, true, beatInBar === 1, 1);
-      if (vocalKey) this.playVocalCount(time, vocalKey, wordBar === 1);
-      this.pushVisual({ time, beat: countBeat, sub: 0, slot, bar: barNumber, countIn: true, countText: word, cueing: false, cueText: null });
+      const countText = this.sayCountIn(time, beats, wordBar, beatInBar);
+      this.pushVisual({ time, beat: countBeat, sub: 0, slot, bar: barNumber, countIn: true, countText, cueing: false, cueText: null });
     } else {
       this.playSoundKit(time, false, false, 1);
     }
@@ -811,10 +855,28 @@ export class MetronomeEngine {
     this.rafId = requestAnimationFrame(loop);
   }
 
+  /**
+   * The audio time that comes out of the speaker at `perfNow` (a performance.now() time). The browser's output timestamp
+   * says which audio time the device was playing at a known moment, which covers every delay on the way out; without one,
+   * the delays the context reports are taken off its clock.
+   */
+  private audioTimeHeardAt(ctx: AudioContext, perfNow: number): number {
+    const now = ctx.currentTime;
+    const fallback = now - ((ctx.baseLatency || 0) + (ctx.outputLatency || 0));
+    if (typeof ctx.getOutputTimestamp !== "function") return fallback;
+    const ts = ctx.getOutputTimestamp();
+    if (!ts.contextTime || !ts.performanceTime) return fallback; // not playing yet
+    const heard = ts.contextTime + (perfNow - ts.performanceTime) / 1000;
+    // A stamp that is far off the clock (stale, or from before a suspend) is not trusted.
+    return heard > now - 0.5 && heard < now + 0.05 ? Math.min(heard, now) : fallback;
+  }
+
   private drainVisuals() {
     const ctx = this.ctx;
     if (!ctx) return;
-    const heard = ctx.currentTime - (ctx.outputLatency || 0);
+    // What is drawn now reaches the screen about a frame later, so show what will be heard by then: the light then comes
+    // on with the click instead of just after it. A light a hair early is hard to notice, a late one is not.
+    const heard = this.audioTimeHeardAt(ctx, performance.now()) + DISPLAY_LEAD;
     let latest: TickEvent | null = null;
     while (this.visualQueue.length && this.visualQueue[0].time <= heard) {
       const e = this.visualQueue.shift()!;

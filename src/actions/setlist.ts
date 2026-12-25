@@ -110,7 +110,9 @@ export async function duplicateSetlist(id: unknown): Promise<ActionResult<{ id: 
               durationSec: t.durationSec,
               order: i,
               notes: { create: t.notes.map((n) => ({ bar: n.bar, text: n.text })) },
-              sections: { create: t.sections.map((s) => ({ order: s.order, kind: s.kind, variant: s.variant, bars: s.bars })) },
+              sections: {
+                create: t.sections.map((s) => ({ order: s.order, kind: s.kind, variant: s.variant, dynamic: s.dynamic, bars: s.bars })),
+              },
             })),
           },
         },
@@ -197,7 +199,9 @@ export async function saveTrackChart(trackId: unknown, input: unknown): Promise<
       const { sections, notes, noteMode } = parsed.value;
       await tx.track.update({ where: { id: track.id }, data: { noteMode } });
       if (sections.length) {
-        await tx.trackSection.createMany({ data: sections.map((s, order) => ({ trackId: track.id, order, kind: s.kind, variant: s.variant ?? "", bars: s.bars })) });
+        await tx.trackSection.createMany({
+          data: sections.map((s, order) => ({ trackId: track.id, order, kind: s.kind, variant: s.variant ?? "", dynamic: s.dynamic ?? "", bars: s.bars })),
+        });
       }
       if (notes.length) {
         await tx.trackNote.createMany({ data: notes.map((n) => ({ trackId: track.id, bar: n.bar, text: n.text })) });

@@ -8,10 +8,22 @@ import { LibraryGate, PageHeader } from "@/components/app/PageBits";
 import { Button, buttonClass } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { Select } from "@/components/ui/Select";
-import { SECTION_KINDS, SECTION_VARIANTS, isFreeKind, isNumberedKind, layoutChart, type ChartSection, type LaidOutSection } from "@/lib/chart";
+import {
+  DYNAMIC_GROUPS,
+  PART_KINDS,
+  SECTION_VARIANTS,
+  dynamicKinds,
+  isDynamicKind,
+  isFreeKind,
+  isNumberedKind,
+  layoutChart,
+  type ChartSection,
+  type LaidOutSection,
+} from "@/lib/chart";
 import { formatDuration, meterInfo, sigLabel } from "@/lib/music";
 import { COUNT_IN_BAR } from "@/lib/notes";
 import { useLibrary } from "@/lib/store/library";
+import { usePlayer } from "@/lib/store/player";
 import { toast } from "@/lib/store/toast";
 import type { Track } from "@/lib/types";
 import { cn } from "@/lib/cn";
@@ -22,9 +34,12 @@ type Use = "both" | "chart" | "notes";
 
 interface SectionRow {
   key: number;
-  kind: string;
+  /** A part (Verse, Chorus ...), or "" for a section that is only a dynamic. */
+  part: string;
   /** "" or a letter: Verse 2 + "A" = Verse 2A. */
   variant: string;
+  /** "" or a dynamic: said with the part ("Verse 2, all in"), or the whole section when there is no part. */
+  dynamic: string;
   bars: string;
 }
 interface NoteRow {
@@ -42,25 +57,30 @@ let nextKey = 1;
 
 const toInt = (value: string): number | null => (/^\d+$/.test(value.trim()) ? Number(value) : null);
 const clean = (text: string) => text.replace(/\s+/g, " ").trim();
-const isFree = (r: SectionRow) => isFreeKind(r.kind);
+const isFree = (r: SectionRow) => isFreeKind(r.part);
+/** A row with neither a part nor a dynamic has nothing to show or say yet. */
+const isEmptySection = (r: SectionRow) => !r.part && !r.dynamic;
+const EMPTY_SECTION = "A marked section has no part and no dynamic. Pick one of the two, or both.";
 /** Bars of a row as far as they can be read, so the preview keeps working while a field is being typed in. */
 const previewBars = (r: SectionRow) => (isFree(r) ? 0 : Math.min(LIMITS.sectionBarsMax, Math.max(1, toInt(r.bars) ?? 1)));
-const layoutOf = (rows: SectionRow[]): LaidOutSection[] =>
-  layoutChart(
-    rows.map((r) => ({
-      kind: r.kind,
-      variant: r.variant,
-      bars: previewBars(r),
-    })),
-  );
+/** The section as it is saved: a part with its dynamic, or a dynamic on its own (then the dynamic is the section's kind). */
+const toSection = (r: SectionRow, bars: number): ChartSection =>
+  r.part ? { kind: r.part, variant: r.variant, dynamic: r.dynamic, bars } : { kind: r.dynamic, variant: "", dynamic: "", bars };
+const layoutOf = (rows: SectionRow[]): LaidOutSection[] => layoutChart(rows.map((r) => toSection(r, previewBars(r))));
+/** "8 bars · 9–16", or "1 bar · 37". */
+const barSpan = (l: LaidOutSection) => `${l.bars} bar${l.bars === 1 ? "" : "s"} · ${l.startBar === l.endBar ? l.startBar : `${l.startBar}–${l.endBar}`}`;
 
 const sectionRows = (track: Track): SectionRow[] =>
-  (track.sections ?? []).map((s) => ({
-    key: nextKey++,
-    kind: s.kind,
-    variant: s.variant ?? "",
-    bars: String(s.bars || 8),
-  }));
+  (track.sections ?? []).map((s) => {
+    const alone = isDynamicKind(s.kind); // a dynamic with no part ("Build Up")
+    return {
+      key: nextKey++,
+      part: alone ? "" : s.kind,
+      variant: s.variant ?? "",
+      dynamic: alone ? s.kind : (s.dynamic ?? ""),
+      bars: String(s.bars || 8),
+    };
+  });
 
 /** Notes counted from the start of the song, as stored. In a song with a chart they are moved into the section they fall in. */
 function noteRows(track: Track): NoteRow[] {
@@ -105,6 +125,9 @@ function takeOutOfSections(notes: NoteRow[], sections: SectionRow[]): NoteRow[] 
 function Editor({ track }: { track: Track }) {
   const save = useLibrary((s) => s.saveTrackChart);
   const pending = useLibrary((s) => s.pending);
+  // The song can start playing while this page is open (from the mini player, or the setlist moving on to it). Its chart
+  // can't change under the running click, so the whole editor is locked until the metronome stops (what was typed stays).
+  const locked = usePlayer((s) => s.playing && s.currentTrackId === track.id);
   // The sections and the notes pinned inside them are built together, so the notes know which section they belong to.
   const [initial] = useState(() => {
     const rows = sectionRows(track);
@@ -130,6 +153,7 @@ function Editor({ track }: { track: Track }) {
   const inSections = withChart && use === "both";
 
   const layout = layoutOf(sections);
+  const emptySections = withChart && sections.some(isEmptySection);
   const meter = meterInfo(track.timeSignature, track.beatUnit);
   const totalBars = layout.filter((l) => !l.free).reduce((n, l) => n + l.bars, 0);
   const seconds = totalBars * ((meter.totalEighths * 60) / track.bpm / meter.eighthsPerBpmBeat);
@@ -218,9 +242,9 @@ function Editor({ track }: { track: Track }) {
     const row = sections.find((r) => r.key === key);
     if (!row) return;
     const merged = { ...row, ...patch };
-    if (patch.kind !== undefined) {
-      if (!isNumberedKind(patch.kind)) merged.variant = ""; // only the parts that come back in rounds take a letter
-      if (isFreeKind(patch.kind)) {
+    if (patch.part !== undefined) {
+      if (!isNumberedKind(patch.part)) merged.variant = ""; // only the parts that come back in rounds take a letter
+      if (isFreeKind(patch.part)) {
         // A free part has no bars, so notes pinned inside it have nowhere to go.
         const held = notes.filter((n) => n.section === key).length;
         if (!freeOnlyLast(sections.map((r) => (r.key === key ? merged : r))))
@@ -244,13 +268,14 @@ function Editor({ track }: { track: Track }) {
   const addSection = () => {
     const last = sections[sections.length - 1];
     // Verse and Chorus are the most common, so a new row starts as the other of the two.
-    const kind = !last ? "intro" : last.kind === "verse" ? "chorus" : "verse";
+    const part = !last ? "intro" : last.part === "verse" ? "chorus" : "verse";
     setSections((all) => [
       ...all,
       {
         key: nextKey++,
-        kind,
+        part,
         variant: "",
+        dynamic: "",
         bars: last && !isFree(last) ? last.bars : "8",
       },
     ]);
@@ -318,8 +343,9 @@ function Editor({ track }: { track: Track }) {
     const out: ChartSection[] = [];
     let total = 0;
     for (const r of sections) {
+      if (isEmptySection(r)) return { ok: false, error: EMPTY_SECTION };
       if (isFree(r)) {
-        out.push({ kind: r.kind, variant: r.variant, bars: 0 });
+        out.push(toSection(r, 0));
         continue;
       }
       const bars = toInt(r.bars);
@@ -329,7 +355,7 @@ function Editor({ track }: { track: Track }) {
           error: `Each section needs 1 to ${LIMITS.sectionBarsMax} bars.`,
         };
       total += bars;
-      out.push({ kind: r.kind, variant: r.variant, bars });
+      out.push(toSection(r, bars));
     }
     if (total > LIMITS.chartBarsMax)
       return {
@@ -373,6 +399,7 @@ function Editor({ track }: { track: Track }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (locked) return;
     // A song that is tapped through keeps its chart for later; "notes only" has no chart to keep.
     const s = !manual && use === "notes" ? ({ ok: true, sections: [] as ChartSection[] } as const) : readSections();
     if (!s.ok) return setError(s.error);
@@ -500,70 +527,33 @@ function Editor({ track }: { track: Track }) {
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-6" noValidate>
-      <section aria-label="How notes advance" className="panel flex flex-col gap-3 p-4 sm:p-5">
-        <div>
-          <h2 className="text-lg font-bold">How should this song move through its notes?</h2>
-          <p className="text-sm text-muted-foreground">
-            Pick once per song. A song that follows a fixed chart can count the bars for you. A song that changes from night to night, or that has no
-            intro, is easier to step through by hand.
-          </p>
-        </div>
-        <div role="radiogroup" aria-label="Note mode" className="grid gap-2 sm:grid-cols-2">
-          {(
-            [
-              {
-                id: "auto",
-                title: "Follow the bars",
-                text: "Notes and the chart move on their own, counted from the first bar. Best for songs that are played the same way every time.",
-              },
-              {
-                id: "manual",
-                title: "Tap to advance",
-                text: "You tap the screen (or a page-turner pedal) to go to the next note. The chart isn't used.",
-              },
-            ] as const
-          ).map((o) => (
-            <button
-              key={o.id}
-              type="button"
-              role="radio"
-              aria-checked={mode === o.id}
-              onClick={() => chooseMode(o.id)}
-              className={cn(
-                "rounded-xl border p-3 text-left touch-manipulation transition-colors",
-                mode === o.id ? "border-primary/50 bg-primary-soft" : "border-border bg-surface hover:bg-surface-2",
-              )}
-            >
-              <span className={cn("block font-semibold", mode === o.id && "text-primary")}>{o.title}</span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">{o.text}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {!manual && (
-        <section aria-label="What this song uses" className="panel flex flex-col gap-3 p-4 sm:p-5">
+      {locked && (
+        <p role="status" className="rounded-xl border border-warning/40 px-4 py-3 text-sm font-semibold text-warning">
+          This song is playing, so its chart and notes can&apos;t be changed. Stop the metronome to edit them.
+        </p>
+      )}
+      {/* Locked while the song plays: every field and button inside is switched off (and dimmed) at once. */}
+      <fieldset disabled={locked} className="flex min-w-0 flex-col gap-6">
+        <section aria-label="How notes advance" className="panel flex flex-col gap-3 p-4 sm:p-5">
           <div>
-            <h2 className="text-lg font-bold">What do you want on the Stage?</h2>
-            <p className="text-sm text-muted-foreground">Set up the parts of the song and the notes in one place. Or use only one of the two.</p>
+            <h2 className="text-lg font-bold">How should this song move through its notes?</h2>
+            <p className="text-sm text-muted-foreground">
+              Pick once per song. A song that follows a fixed chart can count the bars for you. A song that changes from night to night, or that has no
+              intro, is easier to step through by hand.
+            </p>
           </div>
-          <div role="radiogroup" aria-label="What this song uses" className="grid gap-2 sm:grid-cols-3">
+          <div role="radiogroup" aria-label="Note mode" className="grid gap-2 sm:grid-cols-2">
             {(
               [
                 {
-                  id: "both",
-                  title: "Chart and notes",
-                  text: "Parts with their bars, and notes pinned inside each part.",
+                  id: "auto",
+                  title: "Follow the bars",
+                  text: "Notes and the chart move on their own, counted from the first bar. Best for songs that are played the same way every time.",
                 },
                 {
-                  id: "chart",
-                  title: "Chart only",
-                  text: "Just the parts (Verse, Chorus ...) and their cues.",
-                },
-                {
-                  id: "notes",
-                  title: "Bar notes only",
-                  text: "Just notes on certain bars, with no parts.",
+                  id: "manual",
+                  title: "Tap to advance",
+                  text: "You tap the screen (or a page-turner pedal) to go to the next note. The chart isn't used.",
                 },
               ] as const
             ).map((o) => (
@@ -571,219 +561,311 @@ function Editor({ track }: { track: Track }) {
                 key={o.id}
                 type="button"
                 role="radio"
-                aria-checked={use === o.id}
-                onClick={() => chooseUse(o.id)}
+                aria-checked={mode === o.id}
+                onClick={() => chooseMode(o.id)}
                 className={cn(
-                  "rounded-xl border p-3 text-left touch-manipulation transition-colors",
-                  use === o.id ? "border-primary/50 bg-primary-soft" : "border-border bg-surface hover:bg-surface-2",
+                  "rounded-xl border p-3 text-left touch-manipulation transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                  mode === o.id ? "border-primary/50 bg-primary-soft" : "border-border bg-surface enabled:hover:bg-surface-2",
                 )}
               >
-                <span className={cn("block font-semibold", use === o.id && "text-primary")}>{o.title}</span>
+                <span className={cn("block font-semibold", mode === o.id && "text-primary")}>{o.title}</span>
                 <span className="mt-0.5 block text-xs text-muted-foreground">{o.text}</span>
               </button>
             ))}
           </div>
-          {losing && (
-            <p role="status" className="text-sm font-semibold text-warning">
-              {losing}
-            </p>
-          )}
         </section>
-      )}
 
-      {withChart && (
-        <section aria-label="Chart" className="panel flex flex-col gap-3 p-4 sm:p-5">
-          <div>
-            <h2 className="text-lg font-bold">{inSections ? "Chart and bar notes" : "Chart"}</h2>
-            <p className="text-sm text-muted-foreground">
-              The parts of the song in order, and how many bars each one lasts. Verse, Pre-Chorus and Chorus are numbered for you when they come back,
-              and a letter (A, B ...) splits one numbered part into pieces, like Verse 2A and Verse 2B. The other parts (Bridge, Solo, Break, Drum
-              Solo ...) are just named.
-              {inSections && " A note shows on the Stage when the song reaches its bar, and stays until the next note."}
-            </p>
-          </div>
+        {!manual && (
+          <section aria-label="What this song uses" className="panel flex flex-col gap-3 p-4 sm:p-5">
+            <div>
+              <h2 className="text-lg font-bold">What do you want on the Stage?</h2>
+              <p className="text-sm text-muted-foreground">Set up the parts of the song and the notes in one place. Or use only one of the two.</p>
+            </div>
+            <div role="radiogroup" aria-label="What this song uses" className="grid gap-2 sm:grid-cols-3">
+              {(
+                [
+                  {
+                    id: "both",
+                    title: "Chart and notes",
+                    text: "Parts with their bars, and notes pinned inside each part.",
+                  },
+                  {
+                    id: "chart",
+                    title: "Chart only",
+                    text: "Just the parts (Verse, Chorus ...) and their cues.",
+                  },
+                  {
+                    id: "notes",
+                    title: "Bar notes only",
+                    text: "Just notes on certain bars, with no parts.",
+                  },
+                ] as const
+              ).map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={use === o.id}
+                  onClick={() => chooseUse(o.id)}
+                  className={cn(
+                    "rounded-xl border p-3 text-left touch-manipulation transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                    use === o.id ? "border-primary/50 bg-primary-soft" : "border-border bg-surface enabled:hover:bg-surface-2",
+                  )}
+                >
+                  <span className={cn("block font-semibold", use === o.id && "text-primary")}>{o.title}</span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">{o.text}</span>
+                </button>
+              ))}
+            </div>
+            {losing && (
+              <p role="status" className="text-sm font-semibold text-warning">
+                {losing}
+              </p>
+            )}
+          </section>
+        )}
 
-          {inSections && countInRow}
+        {withChart && (
+          <section aria-label="Chart" className="panel flex flex-col gap-3 p-4 sm:p-5">
+            <div>
+              <h2 className="text-lg font-bold">{inSections ? "Chart and bar notes" : "Chart"}</h2>
+              <p className="text-sm text-muted-foreground">
+                The parts of the song in order, and how many bars each one lasts. Verse, Pre-Chorus and Chorus are numbered for you when they come back,
+                and a letter (A, B ...) splits one into pieces, like Verse 2A and Verse 2B. A dynamic (All In, Build Up, Break ...) can go with a part,
+                and the cue says them together: &ldquo;Verse 2, all in&rdquo;. For a section that is only a dynamic, pick &ldquo;Dynamics only&rdquo;
+                as its part.
+                {inSections && " A note shows on the Stage when the song reaches its bar, and stays until the next note."}
+              </p>
+            </div>
 
-          {sections.length === 0 ? (
-            <p className="rounded-lg bg-surface-2 px-4 py-6 text-center text-sm text-muted-foreground">No sections yet.</p>
-          ) : (
-            <SortableList id="chart-sections" ids={sections.map((r) => r.key)} onReorder={reorderSections} className="flex flex-col gap-2">
-              {sections.map((r, i) => {
-                const mine = notes.filter((n) => n.section === r.key);
-                const free = isFree(r);
-                return (
-                  <SortableRow
-                    key={r.key}
-                    id={r.key}
-                    label={layout[i]?.label ?? "section"}
-                    className="flex flex-col gap-2 rounded-lg bg-surface-2 p-2"
-                  >
-                    {(handle) => (
-                      <>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {handle}
-                          <div className="min-w-0 flex-1 sm:w-40 sm:flex-none">
-                            <div className="truncate font-semibold">{layout[i]?.label}</div>
-                            <div className="font-mono text-xs text-muted-foreground">
-                              {free ? "free · no bars" : layout[i] ? `${layout[i].bars} bars · ${layout[i].startBar}–${layout[i].endBar}` : ""}
+            {inSections && countInRow}
+
+            {sections.length === 0 ? (
+              <p className="rounded-lg bg-surface-2 px-4 py-6 text-center text-sm text-muted-foreground">No sections yet.</p>
+            ) : (
+              <SortableList
+                id="chart-sections"
+                ids={sections.map((r) => r.key)}
+                onReorder={reorderSections}
+                disabled={locked}
+                className="flex flex-col gap-2"
+              >
+                {sections.map((r, i) => {
+                  const mine = notes.filter((n) => n.section === r.key);
+                  const free = isFree(r);
+                  const empty = isEmptySection(r);
+                  const mark = empty && "border-stop ring-1 ring-stop";
+                  return (
+                    <SortableRow
+                      key={r.key}
+                      id={r.key}
+                      label={empty ? "section" : (layout[i]?.label ?? "section")}
+                      className="@container flex flex-col gap-2 rounded-lg bg-surface-2 p-2"
+                    >
+                      {(handle) => (
+                        <>
+                          <div className="flex items-center gap-2">
+                            {handle}
+                            {/* The whole name, wrapped if it has to be: "Pre-Chorus 2A · Key Change Down" is never cut short. */}
+                            <div className="min-w-0 flex-1">
+                              <div className={cn("font-semibold leading-tight wrap-break-word", empty && "text-stop")}>
+                                {empty ? "Pick a part or a dynamic" : layout[i]?.label}
+                              </div>
+                              <div className="truncate font-mono text-xs text-muted-foreground">
+                                {free ? "free · no bars" : layout[i] ? barSpan(layout[i]) : ""}
+                              </div>
                             </div>
-                          </div>
-                          <Select
-                            aria-label="Section type"
-                            className="h-11 min-w-0 flex-1 sm:w-44 sm:flex-none"
-                            value={r.kind}
-                            onChange={(e) => editSection(r.key, { kind: e.target.value })}
-                          >
-                            {SECTION_KINDS.map((k) => (
-                              <option key={k.id} value={k.id}>
-                                {k.label}
-                              </option>
-                            ))}
-                          </Select>
-                          {!free && isNumberedKind(r.kind) && (
-                            <Select
-                              aria-label="Letter"
-                              title="Letter, like the A in Verse 2A"
-                              className="h-11 w-20 shrink-0"
-                              value={r.variant}
-                              onChange={(e) => editSection(r.key, { variant: e.target.value })}
-                            >
-                              <option value="">—</option>
-                              {SECTION_VARIANTS.map((v) => (
-                                <option key={v} value={v}>
-                                  {v}
-                                </option>
-                              ))}
-                            </Select>
-                          )}
-                          {!free && (
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <Input
-                                aria-label="Bars"
-                                inputMode="numeric"
-                                autoComplete="off"
-                                maxLength={3}
-                                value={r.bars}
-                                className="w-16 px-2 text-center font-mono"
-                                onChange={(e) =>
-                                  editSection(r.key, {
-                                    bars: e.target.value.replace(/\D/g, "").slice(0, 3),
-                                  })
-                                }
-                              />
-                              <span className="eyebrow">bars</span>
-                            </div>
-                          )}
-                          <div className="ml-auto flex shrink-0 items-center">
                             <Button
                               variant="ghost"
                               size="icon"
                               aria-label="Remove section"
-                              className="text-stop"
+                              className="shrink-0 text-stop"
                               onClick={() => removeSection(r.key)}
                             >
                               <Trash2 />
                             </Button>
                           </div>
-                        </div>
-
-                        {free && (
-                          <p className="px-1 text-xs text-muted-foreground">
-                            The chart ends here: the band takes over, and the guide switches itself off when the song reaches this part.
-                          </p>
-                        )}
-
-                        {inSections && !free && (
-                          <div className="flex flex-col gap-2 border-t border-border/60 pt-2">
-                            {mine.length > 0 && (
-                              <ul className="flex flex-col gap-2">
-                                {mine
-                                  .slice()
-                                  .sort((a, b) => (toInt(a.bar) ?? 0) - (toInt(b.bar) ?? 0))
-                                  .map((n, k) =>
-                                    noteInput(n, k, {
-                                      inSection: true,
-                                      flat: false,
-                                      start: layout[i]?.startBar,
-                                    }),
-                                  )}
-                              </ul>
-                            )}
-                            <div>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={noteLimitReached || mine.length >= (layout[i]?.bars ?? 0)}
-                                onClick={() => addNote(r.key)}
+                          {/* The part (and its letter), then the dynamic and the bars: side by side when the row is wide enough, two lines
+                              otherwise (a phone, or a tablet where the side menu takes the room). */}
+                          <div className="flex flex-col gap-2 @min-[34rem]:flex-row">
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <Select
+                                aria-label="Part"
+                                wrapperClassName="min-w-0 flex-1"
+                                className={cn("h-11", mark)}
+                                value={r.part}
+                                onChange={(e) => editSection(r.key, { part: e.target.value })}
                               >
-                                <Plus /> Add note
-                              </Button>
+                                <option value="">Dynamics only</option>
+                                {PART_KINDS.map((k) => (
+                                  <option key={k.id} value={k.id}>
+                                    {k.label}
+                                  </option>
+                                ))}
+                              </Select>
+                              {!free && isNumberedKind(r.part) && (
+                                <Select
+                                  aria-label="Letter"
+                                  title="Letter, like the A in Verse 2A"
+                                  wrapperClassName="w-14 shrink-0 md:w-20"
+                                  className="h-11 pr-7"
+                                  chevronClassName="right-2"
+                                  value={r.variant}
+                                  onChange={(e) => editSection(r.key, { variant: e.target.value })}
+                                >
+                                  <option value="">—</option>
+                                  {SECTION_VARIANTS.map((v) => (
+                                    <option key={v} value={v}>
+                                      {v}
+                                    </option>
+                                  ))}
+                                </Select>
+                              )}
+                            </div>
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <Select
+                                aria-label="Dynamic"
+                                title="A dynamic, said together with the part"
+                                wrapperClassName="min-w-0 flex-1"
+                                className={cn("h-11", mark)}
+                                value={r.dynamic}
+                                onChange={(e) => editSection(r.key, { dynamic: e.target.value })}
+                              >
+                                <option value="">No dynamics</option>
+                                {DYNAMIC_GROUPS.map((g) => (
+                                  <optgroup key={g.id} label={g.label}>
+                                    {dynamicKinds(g.id).map((k) => (
+                                      <option key={k.id} value={k.id}>
+                                        {k.label}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                ))}
+                              </Select>
+                              {!free && (
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <Input
+                                    aria-label="Bars"
+                                    inputMode="numeric"
+                                    autoComplete="off"
+                                    maxLength={3}
+                                    value={r.bars}
+                                    className="w-14 px-2 text-center font-mono md:w-16"
+                                    onChange={(e) =>
+                                      editSection(r.key, {
+                                        bars: e.target.value.replace(/\D/g, "").slice(0, 3),
+                                      })
+                                    }
+                                  />
+                                  {/* A narrow phone leaves the word out: the line above already says how many bars. */}
+                                  <span className="eyebrow max-[399px]:hidden">bars</span>
+                                </div>
+                              )}
                             </div>
                           </div>
-                        )}
-                      </>
-                    )}
-                  </SortableRow>
-                );
-              })}
-            </SortableList>
-          )}
 
-          <div className="flex flex-wrap items-center gap-3">
-            <Button variant="surface" size="lg" disabled={sections.length >= LIMITS.sectionsPerTrack || endsFree} onClick={addSection}>
-              <Plus />{" "}
-              {endsFree
-                ? "The chart ends at the free part"
-                : sections.length >= LIMITS.sectionsPerTrack
-                  ? `Limit of ${LIMITS.sectionsPerTrack} sections reached`
-                  : "Add section"}
-            </Button>
-            {totalBars > 0 && (
-              <span className="font-mono text-sm text-muted-foreground">
-                {totalBars} bars · about {formatDuration(seconds)}
-                {endsFree && " · then free"}
-              </span>
-            )}
-          </div>
-        </section>
-      )}
+                          {free && (
+                            <p className="px-1 text-xs text-muted-foreground">
+                              The chart ends here: the band takes over, and the guide switches itself off when the song reaches this part.
+                            </p>
+                          )}
 
-      {(manual || use === "notes" || (inSections && flatNotes.length > 0)) && (
-        <section aria-label="Notes" className="panel flex flex-col gap-3 p-4 sm:p-5">
-          <div>
-            <h2 className="text-lg font-bold">{manual ? "Notes" : inSections ? "Notes outside the chart" : "Bar notes"}</h2>
-            <p className="text-sm text-muted-foreground">
-              {manual
-                ? "Notes show one at a time on the Stage screen, in this order. Tap the note (or press the right arrow) to go to the next one. Keep to the important ones so there is little to tap."
-                : inSections
-                  ? "These bars come after the last part of the chart. Move them into the chart by giving a part more bars, or remove them."
-                  : "A note shows on the Stage screen when the song reaches its bar, and stays until the next note. Use it for reminders such as “Drum fill” or “Stop on 4”."}
-            </p>
-          </div>
-
-          {!inSections && countInRow}
-
-          {flatNotes.length > 0 &&
-            (manual ? (
-              <SortableList id="manual-notes" ids={flatNotes.map((r) => r.key)} onReorder={reorderNotes} className="flex flex-col gap-2">
-                {flatNotes.map((r, i) => noteInput(r, i, { inSection: false, flat: true }))}
+                          {inSections && !free && (
+                            <div className="flex flex-col gap-2 border-t border-border/60 pt-2">
+                              {mine.length > 0 && (
+                                <ul className="flex flex-col gap-2">
+                                  {mine
+                                    .slice()
+                                    .sort((a, b) => (toInt(a.bar) ?? 0) - (toInt(b.bar) ?? 0))
+                                    .map((n, k) =>
+                                      noteInput(n, k, {
+                                        inSection: true,
+                                        flat: false,
+                                        start: layout[i]?.startBar,
+                                      }),
+                                    )}
+                                </ul>
+                              )}
+                              <div>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={noteLimitReached || mine.length >= (layout[i]?.bars ?? 0)}
+                                  onClick={() => addNote(r.key)}
+                                >
+                                  <Plus /> Add note
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </SortableRow>
+                  );
+                })}
               </SortableList>
-            ) : (
-              <ul className="flex flex-col gap-2">{flatNotes.map((r, i) => noteInput(r, i, { inSection: false, flat: true }))}</ul>
-            ))}
+            )}
 
-          {!inSections && (
-            <div>
-              <Button variant="surface" size="lg" disabled={noteLimitReached} onClick={() => addNote(null)}>
-                <Plus /> {manual ? "Add note" : "Add bar note"}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button variant="surface" size="lg" disabled={sections.length >= LIMITS.sectionsPerTrack || endsFree} onClick={addSection}>
+                <Plus />{" "}
+                {endsFree
+                  ? "The chart ends at the free part"
+                  : sections.length >= LIMITS.sectionsPerTrack
+                    ? `Limit of ${LIMITS.sectionsPerTrack} sections reached`
+                    : "Add section"}
               </Button>
+              {totalBars > 0 && (
+                <span className="font-mono text-sm text-muted-foreground">
+                  {totalBars} bars · about {formatDuration(seconds)}
+                  {endsFree && " · then free"}
+                </span>
+              )}
             </div>
-          )}
-        </section>
-      )}
+          </section>
+        )}
 
-      {withNotes && problems}
+        {(manual || use === "notes" || (inSections && flatNotes.length > 0)) && (
+          <section aria-label="Notes" className="panel flex flex-col gap-3 p-4 sm:p-5">
+            <div>
+              <h2 className="text-lg font-bold">{manual ? "Notes" : inSections ? "Notes outside the chart" : "Bar notes"}</h2>
+              <p className="text-sm text-muted-foreground">
+                {manual
+                  ? "Notes show one at a time on the Stage screen, in this order. Tap the note (or press the right arrow) to go to the next one. Keep to the important ones so there is little to tap."
+                  : inSections
+                    ? "These bars come after the last part of the chart. Move them into the chart by giving a part more bars, or remove them."
+                    : "A note shows on the Stage screen when the song reaches its bar, and stays until the next note. Use it for reminders such as “Drum fill” or “Stop on 4”."}
+              </p>
+            </div>
+
+            {!inSections && countInRow}
+
+            {flatNotes.length > 0 &&
+              (manual ? (
+                <SortableList id="manual-notes" ids={flatNotes.map((r) => r.key)} onReorder={reorderNotes} className="flex flex-col gap-2">
+                  {flatNotes.map((r, i) => noteInput(r, i, { inSection: false, flat: true }))}
+                </SortableList>
+              ) : (
+                <ul className="flex flex-col gap-2">{flatNotes.map((r, i) => noteInput(r, i, { inSection: false, flat: true }))}</ul>
+              ))}
+
+            {!inSections && (
+              <div>
+                <Button variant="surface" size="lg" disabled={noteLimitReached} onClick={() => addNote(null)}>
+                  <Plus /> {manual ? "Add note" : "Add bar note"}
+                </Button>
+              </div>
+            )}
+          </section>
+        )}
+
+        {emptySections && (
+          <p role="alert" className="text-sm text-stop">
+            {EMPTY_SECTION}
+          </p>
+        )}
+        {withNotes && problems}
+      </fieldset>
 
       {error && (
         <p role="alert" className="text-sm text-stop">
@@ -795,9 +877,9 @@ function Editor({ track }: { track: Track }) {
           type="submit"
           size="lg"
           className="w-full sm:ml-auto sm:w-auto"
-          disabled={pending || (withNotes && (duplicateBars.size > 0 || hasEmptyNote || outside.size > 0))}
+          disabled={pending || locked || emptySections || (withNotes && (duplicateBars.size > 0 || hasEmptyNote || outside.size > 0))}
         >
-          {pending ? <LoaderCircle className="animate-spin" /> : "Save chart and notes"}
+          {pending ? <LoaderCircle className="animate-spin" /> : locked ? "Stop the metronome to edit" : "Save chart and notes"}
         </Button>
       </div>
     </form>

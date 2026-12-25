@@ -15,7 +15,7 @@ import { cn } from "@/lib/cn";
 import { MAX_BPM, MIN_BPM, SOUND_KITS, TIME_SIGNATURES, isSoundKit, meterInfo, parseSig, sigLabel, subdivisionLabel, subdivisionName, subdivisionsFor } from "@/lib/music";
 import { useLibrary } from "@/lib/store/library";
 import { hasUnsavedChanges, usePlayer } from "@/lib/store/player";
-import { useCurrentTrack } from "@/lib/store/selectors";
+import { PLAYING_SONG_LOCKED, isPlayingTrack, useCurrentTrack } from "@/lib/store/selectors";
 import { toast } from "@/lib/store/toast";
 import { useUi } from "@/lib/store/ui";
 import { LIMITS } from "@/lib/validation";
@@ -50,6 +50,11 @@ export function PlayView() {
   const counting = p.playing && p.position?.countIn;
   // The words that lead into the next section show like the count-in does.
   const cueing = p.playing && !!p.position?.cueing && !!p.position.cueText;
+  // A beat ("1", "2") is as big as the tempo. A word ("INTRO", "PRE-CHORUS 2A") is smaller, and shrinks to the width
+  // between the buttons, measured on its longest line: a cue with a dynamic has two ("VERSE 2", "ALL IN").
+  const bigText = counting ? (p.position?.countText ?? "•") : (p.position?.cueText ?? "");
+  const longest = Math.max(1, ...bigText.split("\n").map((line) => line.length));
+  const wordFont = longest > 3 ? { fontSize: `min(var(--word-max), ${(100 / (longest * 0.62)).toFixed(2)}cqw)` } : undefined;
   // A song stopped (or synced) partway picks up where it was, so say so and offer the way back to the top.
   const pickedUp = !p.playing && p.guideOff && !!track && (p.countIn || !!track.notes?.length);
   const dirty = hasUnsavedChanges(p, track);
@@ -77,12 +82,29 @@ export function PlayView() {
             {setlist && <div className="eyebrow truncate">{index >= 0 ? `${setlist.name} · ${index + 1} of ${setlist.tracks.length}` : setlist.name}</div>}
             <div className={cn("flex min-w-0 items-center gap-1", setlist && "mt-1")}>
               <h1 className="min-w-0 truncate text-2xl font-bold md:text-4xl">{track?.title ?? (setlist ? "No song selected" : "Free Tempo")}</h1>
+              {/* The song that is playing can't be changed until the metronome stops; a tap says so instead. */}
               {track && (
                 <>
-                  <Button variant="ghost" size="icon" className="shrink-0" aria-label="Edit song" title="Edit song" onClick={() => setSongDialog("edit")}>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="shrink-0"
+                    aria-label="Edit song"
+                    aria-disabled={p.playing || undefined}
+                    title={p.playing ? PLAYING_SONG_LOCKED : "Edit song"}
+                    onClick={() => (p.playing ? toast.info(PLAYING_SONG_LOCKED) : setSongDialog("edit"))}
+                  >
                     <Pencil />
                   </Button>
-                  <Button variant="ghost" size="icon" className="shrink-0 text-stop" aria-label="Delete song" title="Delete song" onClick={() => setConfirmDelete(true)}>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="shrink-0 text-stop"
+                    aria-label="Delete song"
+                    aria-disabled={p.playing || undefined}
+                    title={p.playing ? PLAYING_SONG_LOCKED : "Delete song"}
+                    onClick={() => (p.playing ? toast.info(PLAYING_SONG_LOCKED) : setConfirmDelete(true))}
+                  >
                     <Trash2 />
                   </Button>
                 </>
@@ -109,13 +131,18 @@ export function PlayView() {
             <Button variant="surface" size="xl" className="w-16 shrink-0 px-0 sm:w-20 md:w-24" aria-label="Decrease BPM" onClick={() => p.nudgeBpm(-1)}>
               <Minus />
             </Button>
-            <div className="flex min-w-0 flex-col items-center">
+            {/* A container, so a long cue word can be sized to the room between the buttons (cqw). */}
+            <div className="@container flex min-w-0 flex-1 flex-col items-center">
               {counting || cueing ? (
                 <div
-                  className={cn("tabular font-mono font-extrabold leading-none text-warning", counting || (p.position?.cueText?.length ?? 0) <= 3 ? "text-6xl sm:text-7xl md:text-9xl" : "text-3xl sm:text-4xl md:text-6xl")}
+                  className={cn(
+                    "tabular whitespace-pre-line text-center font-mono font-extrabold leading-none text-warning",
+                    wordFont ? "[--word-max:1.875rem] sm:[--word-max:2.25rem] md:[--word-max:3.75rem]" : "text-6xl sm:text-7xl md:text-9xl",
+                  )}
+                  style={wordFont}
                   aria-live="polite"
                 >
-                  {counting ? (p.position?.countText ?? "•") : p.position?.cueText}
+                  {bigText}
                 </div>
               ) : editing ? (
                 <input
@@ -372,6 +399,10 @@ export function PlayView() {
         busy={pending}
         onClose={() => setConfirmDelete(false)}
         onConfirm={async () => {
+          if (track && isPlayingTrack(track.id)) {
+            toast.info(PLAYING_SONG_LOCKED);
+            return setConfirmDelete(false);
+          }
           if (track && (await deleteTrack(track.id))) setConfirmDelete(false);
         }}
       />

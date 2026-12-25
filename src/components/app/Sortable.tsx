@@ -6,17 +6,22 @@ import { CSS } from "@dnd-kit/utilities";
 import { GripVertical } from "lucide-react";
 import { cn } from "@/lib/cn";
 
-/** A list whose rows are reordered by dragging their handle (mouse, touch) or with the keyboard. `ids` are the rows in order. */
+/**
+ * A list whose rows are reordered by dragging their handle (mouse, touch) or with the keyboard. `ids` are the rows in order.
+ * `disabled` keeps the rows where they are (the handles stay, dimmed).
+ */
 export function SortableList({
   id,
   ids,
   onReorder,
+  disabled = false,
   className,
   children,
 }: {
   id: string;
   ids: (string | number)[];
   onReorder: (orderedIds: (string | number)[]) => void;
+  disabled?: boolean;
   className?: string;
   children: React.ReactNode;
 }) {
@@ -37,7 +42,7 @@ export function SortableList({
 
   return (
     <DndContext id={id} sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-      <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+      <SortableContext items={ids} strategy={verticalListSortingStrategy} disabled={disabled}>
         <ol className={className}>{children}</ol>
       </SortableContext>
     </DndContext>
@@ -57,6 +62,7 @@ export function SortableRow({
   children: (handle: React.ReactNode) => React.ReactNode;
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const disabled = attributes["aria-disabled"];
   // Move vertically only, and never stretch the row while it is being dragged.
   const style = {
     transform: CSS.Transform.toString(transform ? { ...transform, x: 0, scaleX: 1, scaleY: 1 } : null),
@@ -69,9 +75,10 @@ export function SortableRow({
       ref={setActivatorNodeRef}
       {...attributes}
       {...listeners}
+      disabled={disabled || undefined}
       aria-label={`Reorder ${label}. Press space to pick it up, then use the arrow keys.`}
       title="Drag to reorder"
-      className="grid size-10 shrink-0 cursor-grab touch-none place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+      className="grid size-10 shrink-0 cursor-grab touch-none place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing disabled:pointer-events-none disabled:opacity-40"
     >
       <GripVertical className="size-5" />
     </button>
