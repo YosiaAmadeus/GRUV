@@ -281,7 +281,7 @@ export function SettingsView() {
         <Row
           id="count-bars"
           title="Count-in length"
-          description="How many bars it counts before the click starts. Two bars open with a word: the first section of the song's chart, like “Verse”, or “Intro” when it has no chart."
+          description="How many bars the cue takes before the click starts, and before each section of a chart. The count-in opens with the first section of the song's chart, like “Verse 1, all in”; in one bar, the count takes the beats left after it. With no chart, two bars open with “Intro” and one bar just counts."
         >
           <Select
             id="count-bars"
@@ -339,7 +339,7 @@ export function SettingsView() {
           </div>
           <p className="text-sm font-semibold">Stage-Ready Chart Sequencer</p>
           <p className="text-sm text-muted-foreground">
-            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone. Lay out each song as sections like Verse and Chorus, give a section a dynamic like All In or Build Up, and pin a note to any bar, like &ldquo;Drum fill&rdquo;. The stage shows where you are and the note when the song gets there. With the count-in cue on, a two-bar count-in opens with the first section of the chart, so a song that starts with a verse is counted in with &ldquo;Verse&rdquo;. After that the metronome says each next section and its dynamic (&ldquo;Verse 2A, all in&rdquo;) two bars before it, then counts you in, and when a chart ends it can move straight on to the next song. The phone&apos;s Back button won&apos;t close GRUV by accident: it takes two presses, and while the metronome plays it won&apos;t close GRUV at all. The song that is playing, its chart included, can&apos;t be changed until you stop it.
+            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone. Lay out each song as sections like Verse and Chorus, give a section a dynamic like All In or Build Up, and pin a note to any bar, like &ldquo;Drum fill&rdquo;. The stage shows where you are and the note when the song gets there. With the count-in cue on, the count-in opens with the first section of the chart, so a song that starts with a verse is counted in with &ldquo;Verse&rdquo;, in two bars or in one. After that the metronome says each next section and its dynamic (&ldquo;Verse 2A, all in&rdquo;) two bars before it, then counts you in, and when a chart ends it can move straight on to the next song. The phone&apos;s Back button won&apos;t close GRUV by accident: it takes two presses, and while the metronome plays it won&apos;t close GRUV at all. The song that is playing, its chart included, can&apos;t be changed until you stop it.
           </p>
           <p className="text-xs text-muted-foreground">Made by Yosia Amadeus.</p>
         </div>

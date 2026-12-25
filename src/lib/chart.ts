@@ -40,6 +40,7 @@ export const SECTION_KINDS = [
   { id: "allin", label: "All In", group: "energy" },
   { id: "buildup", label: "Build Up", group: "energy" },
   { id: "slowlybuild", label: "Slowly Build", group: "energy" },
+  { id: "swell", label: "Swell", group: "energy" },
   { id: "softly", label: "Softly", group: "energy" },
   { id: "hits", label: "Hits", group: "energy" },
   { id: "break", label: "Break", group: "energy" },
@@ -198,8 +199,9 @@ export interface BarCue {
 export interface CuePlan {
   bars: Map<number, BarCue>;
   /**
-   * The first section, which the count-in leads into. A two-bar count-in says its name in place of "Intro" ("Verse, 2,
-   * 1 2 3 4"), so a song that starts somewhere else is counted in right. Null when nothing is spoken.
+   * The first section, which the count-in leads into. The count-in says its name first, so a song that starts somewhere
+   * else is counted in right: in place of "Intro" in two bars ("Verse, 2, 1 2 3 4"), and in one bar before the beats
+   * that are left ("Verse, 3, 4"). Null when nothing is spoken.
    */
   opening: CueSay | null;
   endBar: number;

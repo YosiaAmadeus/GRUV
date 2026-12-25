@@ -102,6 +102,11 @@ const VOCAL_FILES = [
 const PHRASE_TAIL = 0.04;
 /** The breath between a section's name and its dynamic, like a comma: "Verse two A, all in". */
 const PHRASE_GAP = 0.1;
+/**
+ * The fastest a section's name is said when it would not be over before the section starts (a long name and dynamic in
+ * one short bar). Faster also sounds higher, and past this the voice stops sounding like itself.
+ */
+const MAX_CUE_RATE = 1.25;
 
 export class MetronomeEngine {
   private ctx: AudioContext | null = null;
@@ -123,7 +128,10 @@ export class MetronomeEngine {
   private subdivision = 1;
   private soundType: SoundKit = "digital";
   private countInEnabled = false;
-  /** 1 = one bar that counts every beat; 2 = a half-time "intro" bar followed by a bar counting every beat. */
+  /**
+   * 1 = one bar that counts every beat; 2 = a half-time "intro" bar followed by a bar counting every beat. A song with a
+   * chart opens either one with the name of its first section.
+   */
   private countInBars: 1 | 2 = 2;
   private volume = 1;
   private muted = false;
@@ -330,19 +338,30 @@ export class MetronomeEngine {
     return span;
   }
 
-  /** Play only the spoken part of a recording at `time` (its leading silence is skipped). Returns when it is over. */
-  private playSpeech(time: number, buffer: AudioBuffer): number {
-    const ctx = this.ctx;
-    if (!ctx || this.muted || !this.compressor) return time;
+  /** How long the spoken part of a recording lasts, in seconds. */
+  private speechLength(buffer: AudioBuffer): number {
     const [from, to] = this.speechSpan(buffer);
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    const boost = ctx.createGain();
-    boost.gain.value = 5.0;
-    source.connect(boost).connect(this.compressor);
-    source.start(time, from, to - from);
-    this.track(source, time);
-    return time + (to - from);
+    return to - from;
+  }
+
+  /**
+   * Play only the spoken part of a recording at `time` (its leading silence is skipped), `rate` times as fast. Returns
+   * when it is over, also when muted, so the screen keeps the name up just as long whether it is heard or not.
+   */
+  private playSpeech(time: number, buffer: AudioBuffer, rate = 1): number {
+    const [from, to] = this.speechSpan(buffer);
+    const ctx = this.ctx;
+    if (ctx && this.compressor && !this.muted) {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.playbackRate.value = rate;
+      const boost = ctx.createGain();
+      boost.gain.value = 5.0;
+      source.connect(boost).connect(this.compressor);
+      source.start(time, from, to - from); // the length is counted in the recording's own time, before the rate
+      this.track(source, time);
+    }
+    return time + (to - from) / rate;
   }
 
   /**
@@ -633,6 +652,11 @@ export class MetronomeEngine {
     return 60 / this.bpm / this.meter.eighthsPerBpmBeat;
   }
 
+  /** Seconds one bar lasts at the current tempo and meter. */
+  private barSeconds() {
+    return this.meter.totalEighths * this.secondsPerEighth();
+  }
+
   private clickOffsets(beat: number): number[] {
     return beatClickOffsets(this.subdivision, this.meter.beatLengths[beat] ?? 2);
   }
@@ -725,7 +749,8 @@ export class MetronomeEngine {
   private playBarCue(time: number, cue: BarCue, beatInBar: number) {
     const beats = this.meter.beatLengths.length;
     if (cue.say && beatInBar === 1) {
-      this.phraseEnd = this.sayName(time, cue.say);
+      // The name has until its section starts: this one bar when the count shares it, else this bar and the count bar.
+      this.phraseEnd = this.sayName(time, cue.say, (cue.count ? 1 : 2) * this.barSeconds());
       return;
     }
     // With a one-bar cue the count follows the name, so a beat that falls inside the name is left out.
@@ -746,29 +771,36 @@ export class MetronomeEngine {
 
   /**
    * Say a section's name from `time` on, then its dynamic after a short breath ("Verse two A", "all in"). "Verse two" is
-   * one recording and a letter ("A") follows straight after it; a word with no recording is skipped. Returns when it is over.
+   * one recording and a letter ("A") follows straight after it; a word with no recording is skipped. It must be over
+   * within `room` seconds, by the time the section starts: if it would run longer, the breath gets shorter, and if that
+   * is not enough the words are said faster, up to MAX_CUE_RATE. Returns when it is over.
    */
-  private sayName(time: number, say: CueSay): number {
+  private sayName(time: number, say: CueSay, room: number): number {
+    const phrases = cuePhrases(say)
+      .map((words) => words.map((word) => this.vocalBuffers[word]).filter((buffer) => !!buffer))
+      .filter((buffers) => buffers.length > 0);
+    const speech = phrases.flat().reduce((n, buffer) => n + this.speechLength(buffer), 0);
+    const breaths = phrases.length - 1;
+    const gap = breaths > 0 ? Math.min(PHRASE_GAP, Math.max(0, (room - speech) / breaths)) : 0;
+    const rate = Math.min(MAX_CUE_RATE, Math.max(1, speech / room));
     let end = time;
-    cuePhrases(say).forEach((words, i) => {
-      if (i > 0 && end > time) end += PHRASE_GAP;
-      for (const word of words) {
-        const buffer = this.vocalBuffers[word];
-        if (buffer) end = this.playSpeech(end, buffer);
-      }
+    phrases.forEach((buffers, i) => {
+      if (i > 0) end += gap;
+      for (const buffer of buffers) end = this.playSpeech(end, buffer, rate);
     });
     return end;
   }
 
   /**
    * Say one beat of the count-in and return what the screen shows for it. A song with a chart is counted in with the name
-   * of its first section in place of "Intro" ("Verse, 2, 1 2 3 4"); a beat that falls while that name is still being said
-   * says nothing and keeps the name on screen, like a section cue does. A one-bar count-in only counts: it has no room for a name.
+   * of its first section on the first beat: in place of "Intro" in two bars ("Verse, 2, 1 2 3 4"), in place of "1" in
+   * one ("Verse, 3, 4"). A beat that falls while that name is still being said says nothing and keeps the name on
+   * screen, like a section cue does.
    */
-  private sayCountIn(time: number, beats: number, wordBar: number, beatInBar: number): string {
+  private sayCountIn(time: number, beats: number, wordBar: number, beatInBar: number, first: boolean): string {
     const opening = this.plan?.opening;
-    if (opening && wordBar === 1 && beatInBar === 1) {
-      this.phraseEnd = this.sayName(time, opening);
+    if (opening && first) {
+      this.phraseEnd = this.sayName(time, opening, this.countInBars * this.barSeconds());
       this.countInName = opening.lines.join("\n").toUpperCase();
       return this.countInName;
     }
@@ -793,14 +825,15 @@ export class MetronomeEngine {
     const offsets = this.clickOffsets(countBeat);
     const slot = Math.floor(this.meter.beatStarts[countBeat] + offsets[this.currentSub]);
 
-    if (this.countInBeatIndex === 0 && this.currentSub === 0) {
+    const first = this.countInBeatIndex === 0 && this.currentSub === 0;
+    if (first) {
       // A new count-in: a cue that a stop or a change of song cut off is not being said any more.
       this.phraseEnd = 0;
       this.countInName = null;
     }
     if (this.currentSub === 0) {
       this.playSoundKit(time, true, beatInBar === 1, 1);
-      const countText = this.sayCountIn(time, beats, wordBar, beatInBar);
+      const countText = this.sayCountIn(time, beats, wordBar, beatInBar, first);
       this.pushVisual({ time, beat: countBeat, sub: 0, slot, bar: barNumber, countIn: true, countText, cueing: false, cueText: null });
     } else {
       this.playSoundKit(time, false, false, 1);
