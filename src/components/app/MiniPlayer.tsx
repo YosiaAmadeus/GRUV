@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Play, Square, Volume2, VolumeX } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { sigLabel } from "@/lib/music";
+import { formatBpm, sigLabel } from "@/lib/music";
 import { usePlayer } from "@/lib/store/player";
 import { useCurrentTrack } from "@/lib/store/selectors";
 
@@ -27,7 +27,7 @@ export function MiniPlayer({ vertical = false }: { vertical?: boolean }) {
           <span className="truncate text-sm font-semibold">{track?.title ?? "Free Tempo"}</span>
         </div>
         <div className="tabular truncate font-mono text-xs text-muted-foreground">
-          {bpm} BPM · {sigLabel(beats, unit)}
+          {formatBpm(bpm)} BPM · {sigLabel(beats, unit)}
           {playing && position && !position.countIn && ` · ${position.bar}.${position.beat + 1}`}
         </div>
       </Link>

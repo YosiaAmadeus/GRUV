@@ -89,7 +89,7 @@ model Setlist {
 model Track {
   id            String   @id @default(cuid())
   title         String
-  bpm           Int
+  bpm           Float // up to two decimals (72.5)
   timeSignature Int      @default(4) // beats per bar (numerator)
   beatUnit      Int      @default(4) // note value of one beat (denominator): 4 or 8
   subdivision   Int      @default(1)
@@ -97,7 +97,10 @@ model Track {
   noteMode      String   @default("auto") @db.VarChar(10) // "auto": notes follow the bar count; "manual": tap to move to the next note
   durationSec   Int?
   order         Int      @default(0)
-  
+  /// Practice page: where each part starts in the song's recording, and the recording's own tempo (see src/lib/practice.ts).
+  /// The recording itself stays on the device that added it.
+  practice      Json?
+
   setlistId     String
   setlist       Setlist  @relation(fields: [setlistId], references: [id], onDelete: Cascade)
   notes         TrackNote[]

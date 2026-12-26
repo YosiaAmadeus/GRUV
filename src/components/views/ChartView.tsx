@@ -20,7 +20,7 @@ import {
   type ChartSection,
   type LaidOutSection,
 } from "@/lib/chart";
-import { formatDuration, meterInfo, sigLabel } from "@/lib/music";
+import { formatBpm, formatDuration, meterInfo, sigLabel } from "@/lib/music";
 import { COUNT_IN_BAR } from "@/lib/notes";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
@@ -901,7 +901,7 @@ function Content({ trackId }: { trackId: string }) {
   return (
     <>
       <p className="font-mono text-sm text-muted-foreground">
-        {[`${track.bpm} BPM`, sigLabel(track.timeSignature, track.beatUnit), formatDuration(track.durationSec)].filter(Boolean).join(" · ")}
+        {[`${formatBpm(track.bpm)} BPM`, sigLabel(track.timeSignature, track.beatUnit), formatDuration(track.durationSec)].filter(Boolean).join(" · ")}
       </p>
       <Editor key={track.id} track={track} />
     </>

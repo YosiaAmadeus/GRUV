@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import * as actions from "@/actions/setlist";
-import type { ActionResult, SetlistWithTracks } from "@/lib/types";
+import type { ActionResult, SetlistWithTracks, Track } from "@/lib/types";
 import type { ChartSection } from "@/lib/chart";
+import type { PracticeData } from "@/lib/practice";
+import { copyRecording, deleteRecording, tidyRecordings } from "@/lib/recordings";
 import type { NoteInput, NoteMode, TrackInput, TrackSettingsInput } from "@/lib/validation";
 import { toast } from "./toast";
 
@@ -27,10 +29,17 @@ interface LibraryState {
   updateTrack: (trackId: string, input: TrackInput) => Promise<boolean>;
   updateTrackSettings: (trackId: string, settings: TrackSettingsInput) => Promise<boolean>;
   deleteTrack: (trackId: string) => Promise<boolean>;
+  /** Copy a song (chart, notes, marks) to the end of a setlist; its recording on this device is copied too. */
+  copyTrack: (trackId: string, setlistId: string) => Promise<string | null>;
   /** Replace a song's chart sections and bar notes. */
   saveTrackChart: (trackId: string, chart: { sections: ChartSection[]; notes: NoteInput[]; noteMode: NoteMode }) => Promise<boolean>;
   /** Save a new song order. The list updates immediately; a failed save restores the server's order. */
   reorderTracks: (setlistId: string, orderedIds: string[]) => Promise<boolean>;
+  /**
+   * Save a song's practice marks (Practice page). Quiet when it works, since marks are saved as they are made. The song
+   * in the list is updated when it works; when it doesn't, a toast says so.
+   */
+  saveTrackPractice: (trackId: string, data: PracticeData) => Promise<boolean>;
 }
 
 let loadSeq = 0;
@@ -54,6 +63,25 @@ function writeCache(setlists: SetlistWithTracks[] | null) {
   } catch {
     // storage unavailable
   }
+}
+
+/** A deleted song's recording (Practice page) goes from this device too. */
+function forgetRecordings(trackIds: string[]) {
+  for (const id of trackIds) void deleteRecording(id).catch(() => {});
+}
+
+/** The account whose recordings were tidied up already (once per visit is enough). */
+let tidied: string | null = null;
+
+/** Clear the recordings of songs deleted on another device, once the account's songs have come from the server. */
+function tidyOnce(setlists: SetlistWithTracks[]) {
+  const owner = setlists[0]?.userId; // with no setlists there is no telling whose they are: try again next time
+  if (!owner || tidied === owner) return;
+  tidied = owner;
+  const songs = new Set(setlists.flatMap((s) => s.tracks.map((t) => t.id)));
+  void tidyRecordings(owner, songs).catch(() => {
+    tidied = null;
+  });
 }
 
 export const useLibrary = create<LibraryState>((set, get) => {
@@ -97,6 +125,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         if (res.ok) {
           writeCache(res.data);
           set({ status: "ready", setlists: res.data, error: null, offline: false });
+          tidyOnce(res.data);
         } else {
           set({ status: "error", error: res.error, offline: false });
         }
@@ -117,13 +146,44 @@ export const useLibrary = create<LibraryState>((set, get) => {
     createSetlist: async (name) => (await mutate(() => actions.createSetlist(name), "Setlist created"))?.data.id ?? null,
     renameSetlist: async (id, name) => !!(await mutate(() => actions.renameSetlist(id, name), "Setlist renamed")),
     duplicateSetlist: async (id) => (await mutate(() => actions.duplicateSetlist(id), "Setlist duplicated"))?.data.id ?? null,
-    deleteSetlist: async (id) => !!(await mutate(() => actions.deleteSetlist(id), "Setlist deleted")),
+    deleteSetlist: async (id) => {
+      const trackIds = get().setlists.find((s) => s.id === id)?.tracks.map((t) => t.id) ?? [];
+      const done = !!(await mutate(() => actions.deleteSetlist(id), "Setlist deleted"));
+      if (done) forgetRecordings(trackIds);
+      return done;
+    },
     addTrack: async (setlistId, input) => (await mutate(() => actions.addTrack(setlistId, input), "Song added"))?.data.id ?? null,
     updateTrack: async (trackId, input) => !!(await mutate(() => actions.updateTrack(trackId, input), "Song saved")),
     updateTrackSettings: async (trackId, settings) =>
       !!(await mutate(() => actions.updateTrackSettings(trackId, settings), "Song updated")),
-    deleteTrack: async (trackId) => !!(await mutate(() => actions.deleteTrack(trackId), "Song deleted")),
+    deleteTrack: async (trackId) => {
+      const done = !!(await mutate(() => actions.deleteTrack(trackId), "Song deleted"));
+      if (done) forgetRecordings([trackId]);
+      return done;
+    },
+    copyTrack: async (trackId, setlistId) => {
+      const id = (await mutate(() => actions.copyTrack(trackId, setlistId), "Song copied"))?.data.id ?? null;
+      const owner = get().setlists.find((s) => s.id === setlistId)?.userId;
+      if (id) void copyRecording(trackId, id, owner).catch(() => {});
+      return id;
+    },
     saveTrackChart: async (trackId, chart) => !!(await mutate(() => actions.saveTrackChart(trackId, chart), "Chart saved")),
+    saveTrackPractice: async (trackId, data) => {
+      try {
+        const res = await actions.saveTrackPractice(trackId, data);
+        if (!res.ok) {
+          toast.error(res.error);
+          return false;
+        }
+        const setlists = get().setlists.map((s) => ({ ...s, tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, practice: data as unknown as Track["practice"] } : t)) }));
+        set({ setlists });
+        writeCache(setlists);
+        return true;
+      } catch {
+        toast.error("Couldn't save the marks. Check your connection and try again.");
+        return false;
+      }
+    },
     reorderTracks: async (setlistId, orderedIds) => {
       const setlist = get().setlists.find((s) => s.id === setlistId);
       if (!setlist) return false;

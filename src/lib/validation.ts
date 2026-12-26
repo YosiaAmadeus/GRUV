@@ -2,7 +2,7 @@
 // Server actions are public endpoints: every argument must be validated here, never trusted.
 
 import { isDynamicKind, isFreeKind, isNumberedKind, isSectionKind, isSectionVariant, type ChartSection } from "./chart";
-import { MAX_BPM, MIN_BPM, isSubdivision, isSubdivisionAllowed, isSupportedSig } from "./music";
+import { MAX_BPM, MIN_BPM, isSubdivision, isSubdivisionAllowed, isSupportedSig, isValidBpm } from "./music";
 
 export const LIMITS = {
   setlists: 5,
@@ -55,8 +55,8 @@ export function parseTrackInput(raw: unknown): Parsed<TrackInput> {
   if (title.length > LIMITS.titleMax) return { ok: false, error: `Song title is too long (max ${LIMITS.titleMax}).` };
 
   const bpm = r.bpm;
-  if (typeof bpm !== "number" || !Number.isInteger(bpm) || bpm < MIN_BPM || bpm > MAX_BPM) {
-    return { ok: false, error: `BPM must be a whole number between ${MIN_BPM} and ${MAX_BPM}.` };
+  if (!isValidBpm(bpm)) {
+    return { ok: false, error: `BPM must be between ${MIN_BPM} and ${MAX_BPM}, with up to two decimals (like 72.5).` };
   }
 
   const timeSignature = r.timeSignature;

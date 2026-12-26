@@ -6,7 +6,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, NotebookPen, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
-import { formatDuration, sigLabel } from "@/lib/music";
+import { formatBpm, formatDuration, sigLabel } from "@/lib/music";
 import { PLAYING_SONG_LOCKED } from "@/lib/store/selectors";
 import { toast } from "@/lib/store/toast";
 import type { Track } from "@/lib/types";
@@ -53,7 +53,7 @@ function Row({ track, index, locked, onPlay, onEdit, onNotes, onDelete }: RowPro
       <button type="button" onClick={() => onPlay(track)} className="min-w-0 flex-1 rounded-md text-left touch-manipulation" aria-label={`Play ${track.title}`}>
         <span className="block truncate text-sm font-semibold">{track.title}</span>
         <span className="block truncate font-mono text-xs text-muted-foreground">
-          {[`${track.bpm} BPM`, sigLabel(track.timeSignature, track.beatUnit), formatDuration(track.durationSec)].filter(Boolean).join(" · ")}
+          {[`${formatBpm(track.bpm)} BPM`, sigLabel(track.timeSignature, track.beatUnit), formatDuration(track.durationSec)].filter(Boolean).join(" · ")}
         </span>
       </button>
       <div className="flex shrink-0 items-center">

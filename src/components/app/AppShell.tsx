@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { signIn } from "next-auth/react";
-import { Library, ListMusic, LogIn, Play, Settings, Sparkles, Square, Volume2, VolumeX, type LucideIcon } from "lucide-react";
+import { Headphones, Library, ListMusic, LogIn, Play, Settings, Sparkles, Square, Volume2, VolumeX, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { usePlayer } from "@/lib/store/player";
 import { useUi } from "@/lib/store/ui";
@@ -15,6 +15,7 @@ import { StageOverlay } from "./StageOverlay";
 
 const NAV: { href: string; label: string; icon: LucideIcon }[] = [
   { href: "/", label: "Play", icon: Play },
+  { href: "/practice", label: "Practice", icon: Headphones },
   { href: "/setlists", label: "Setlists", icon: ListMusic },
   { href: "/library", label: "Library", icon: Library },
   { href: "/ai-studio", label: "AI Studio", icon: Sparkles },
@@ -23,6 +24,15 @@ const NAV: { href: string; label: string; icon: LucideIcon }[] = [
 
 function isActive(pathname: string, href: string) {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/**
+ * Whether the metronome's own Play shows: not on the Play page (it is the page), and on the Practice page (which has a
+ * player of its own) only while the metronome plays, so it can be stopped there.
+ */
+function useMetronomeControls(pathname: string) {
+  const playing = usePlayer((s) => s.playing);
+  return pathname !== "/" && (pathname !== "/practice" || playing);
 }
 
 /** The full GRUV logo (a small local file with a transparent background, so it also shows offline). */
@@ -39,6 +49,7 @@ function Rail({ pathname }: { pathname: string }) {
   const muted = usePlayer((s) => s.muted);
   const togglePlay = usePlayer((s) => s.togglePlay);
   const toggleMute = usePlayer((s) => s.toggleMute);
+  const showPlay = pathname !== "/practice" || playing;
   const { session, status } = useAuthStatus();
 
   const item = "grid size-10 shrink-0 place-items-center rounded-lg touch-manipulation [@media(max-height:419px)]:size-8";
@@ -85,14 +96,16 @@ function Rail({ pathname }: { pathname: string }) {
         >
           {muted ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}
         </button>
-        <button
-          type="button"
-          onClick={togglePlay}
-          aria-label={playing ? "Stop" : "Play"}
-          className={cn(item, "font-bold", playing ? "bg-stop text-stop-foreground" : "bg-primary text-primary-foreground")}
-        >
-          {playing ? <Square className="size-5 fill-current" /> : <Play className="size-5 fill-current" />}
-        </button>
+        {showPlay && (
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={playing ? "Stop" : "Play"}
+            className={cn(item, "font-bold", playing ? "bg-stop text-stop-foreground" : "bg-primary text-primary-foreground")}
+          >
+            {playing ? <Square className="size-5 fill-current" /> : <Play className="size-5 fill-current" />}
+          </button>
+        )}
         {status === "authenticated" ? (
           <Link href="/settings" aria-label={`Account: ${name}. Open settings`} title={name} className={cn(item, "hover:bg-sidebar-accent")}>
             <UserAvatar image={session?.user?.image} name={name} className="size-6" />
@@ -110,6 +123,7 @@ function Rail({ pathname }: { pathname: string }) {
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const stage = useUi((s) => s.stage);
+  const mini = useMetronomeControls(pathname);
 
   return (
     <>
@@ -142,7 +156,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             })}
           </nav>
           <div className="mt-auto flex flex-col gap-3 pt-6">
-            {pathname !== "/" && <MiniPlayer vertical />}
+            {mini && <MiniPlayer vertical />}
             <AccountButton showStatus />
           </div>
         </aside>
@@ -159,8 +173,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <main className="app-main">{children}</main>
 
         <div className="app-bottombar pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-border bg-sidebar">
-          {pathname !== "/" && <MiniPlayer />}
-          <nav aria-label="Main" className="grid grid-cols-5 border-t border-border first:border-t-0">
+          {mini && <MiniPlayer />}
+          <nav aria-label="Main" className="grid grid-cols-6 border-t border-border first:border-t-0">
             {NAV.map(({ href, label, icon: Icon }) => {
               const active = isActive(pathname, href);
               return (

@@ -5,9 +5,42 @@ import { SAMPLE_KITS } from "./soundSamples";
 export const MIN_BPM = 30;
 export const MAX_BPM = 300;
 
+/**
+ * A tempo is kept to two decimals at most (72.5, 72.25). A recording made at 72.5 drifts away from a click at 72 by
+ * about 1.7 seconds over four minutes; with two decimals what is left stays well under what a drummer can hear.
+ */
 export function clampBpm(value: number): number {
   if (!Number.isFinite(value)) return 120;
-  return Math.min(MAX_BPM, Math.max(MIN_BPM, Math.round(value)));
+  return Math.min(MAX_BPM, Math.max(MIN_BPM, Math.round(value * 100) / 100));
+}
+
+/** A tempo within range with at most two decimals. */
+export function isValidBpm(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= MIN_BPM &&
+    value <= MAX_BPM &&
+    Math.abs(value * 100 - Math.round(value * 100)) < 1e-6
+  );
+}
+
+/** A tempo as it is shown: whole tempos without a point, others with the decimals they have ("72", "72.5", "72.25"). */
+export function formatBpm(bpm: number): string {
+  return String(Math.round(bpm * 100) / 100);
+}
+
+/** What may be typed into a tempo field: up to three digits, then a point and up to two decimals. A comma counts as the point. */
+export function bpmTyping(raw: string): string {
+  const [whole, ...rest] = raw.replace(/,/g, ".").replace(/[^\d.]/g, "").split(".");
+  const digits = whole.slice(0, 3);
+  return rest.length ? `${digits}.${rest.join("").slice(0, 2)}` : digits;
+}
+
+/** The tempo typed into a field ("72", "72.5", "72,5", "72." left half typed), or NaN when it isn't one. Range is checked by the caller. */
+export function parseBpm(text: string): number {
+  const value = text.trim().replace(",", ".");
+  return /^\d{1,3}(\.\d{0,2})?$/.test(value) ? Number(value) : Number.NaN;
 }
 
 export type SynthKit = "digital";
@@ -203,11 +236,11 @@ export function parseDuration(value: string): number | null {
   return Number.NaN;
 }
 
-/** Average BPM from tap timestamps (ms). Uses the last 5 taps. */
+/** Average BPM from tap timestamps (ms). Uses the last 5 taps. Rounded to a whole tempo: taps aren't that precise. */
 export function bpmFromTaps(taps: number[]): number | null {
   if (taps.length < 2) return null;
   const recent = taps.slice(-5);
   const intervals = recent.slice(1).map((t, i) => t - recent[i]);
   const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
-  return avg > 0 ? clampBpm(60000 / avg) : null;
+  return avg > 0 ? clampBpm(Math.round(60000 / avg)) : null;
 }

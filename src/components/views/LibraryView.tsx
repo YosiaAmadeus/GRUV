@@ -7,7 +7,7 @@ import { ConfirmDialog, LibraryGate, PageHeader } from "@/components/app/PageBit
 import { SongDialog } from "@/components/app/SongDialog";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
-import { formatDuration, sigLabel } from "@/lib/music";
+import { formatBpm, formatDuration, sigLabel } from "@/lib/music";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
 import { PLAYING_SONG_LOCKED, isPlayingTrack, usePlayingTrackId } from "@/lib/store/selectors";
@@ -56,7 +56,7 @@ function Content() {
                 <span className="block truncate font-semibold">{t.title}</span>
                 <span className="block truncate text-xs text-muted-foreground">{setlistName}</span>
                 <span className="font-mono text-xs text-muted-foreground">
-                  {[`${t.bpm} BPM`, sigLabel(t.timeSignature, t.beatUnit), formatDuration(t.durationSec)].filter(Boolean).join(" · ")}
+                  {[`${formatBpm(t.bpm)} BPM`, sigLabel(t.timeSignature, t.beatUnit), formatDuration(t.durationSec)].filter(Boolean).join(" · ")}
                 </span>
               </button>
               <div className="flex shrink-0">

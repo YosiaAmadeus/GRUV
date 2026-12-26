@@ -7,7 +7,7 @@ import { useAuthStatus } from "@/lib/useAuthStatus";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { cn } from "@/lib/cn";
-import { formatDuration, sigLabel } from "@/lib/music";
+import { formatBpm, formatDuration, sigLabel } from "@/lib/music";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
 import { useCurrentTrack } from "@/lib/store/selectors";
@@ -96,7 +96,7 @@ export function PlaySetlistPanel({ onSaveNew, saveNewDisabled }: { onSaveNew?: (
                 <span className="min-w-0 flex-1">
                   <span className={cn("block truncate text-sm font-semibold", active && "text-primary")}>{t.title}</span>
                   <span className="font-mono text-xs text-muted-foreground">
-                    {[t.bpm, sigLabel(t.timeSignature, t.beatUnit), formatDuration(t.durationSec)].filter(Boolean).join(" · ")}
+                    {[formatBpm(t.bpm), sigLabel(t.timeSignature, t.beatUnit), formatDuration(t.durationSec)].filter(Boolean).join(" · ")}
                   </span>
                 </span>
               </button>

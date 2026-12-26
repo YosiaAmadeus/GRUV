@@ -9,7 +9,9 @@ import { SortableTrackList } from "@/components/app/SortableTrackList";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Field";
+import { layoutChart } from "@/lib/chart";
 import { cn } from "@/lib/cn";
+import { formatBpm, sigLabel } from "@/lib/music";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
 import {
@@ -21,7 +23,7 @@ import {
   usePlayingTrackId,
 } from "@/lib/store/selectors";
 import { toast } from "@/lib/store/toast";
-import type { Track } from "@/lib/types";
+import type { SetlistWithTracks, Track } from "@/lib/types";
 import { LIMITS } from "@/lib/validation";
 
 type NameDialog = { mode: "create" } | { mode: "rename"; id: string; name: string } | null;
@@ -54,6 +56,66 @@ function NameForm({ initial, submitLabel, onSubmit, onClose }: { initial: string
   );
 }
 
+/** Pick a song from another setlist to copy to the end of this one. */
+function CopySongDialog({ target, onClose }: { target: SetlistWithTracks; onClose: () => void }) {
+  const setlists = useLibrary((s) => s.setlists);
+  const [busy, setBusy] = useState<string | null>(null);
+  const others = setlists.filter((s) => s.id !== target.id && s.tracks.length > 0);
+  const here = new Set(target.tracks.map((t) => t.title.trim().toLowerCase()));
+
+  async function copy(track: Track) {
+    if (busy) return;
+    setBusy(track.id);
+    const id = await useLibrary.getState().copyTrack(track.id, target.id);
+    setBusy(null);
+    if (id) onClose();
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={<>Copy a song to “{target.name}”</>}
+      description="Its chart, bar notes and practice marks come with it. Changing one copy later doesn't change the other."
+    >
+      <div className="flex flex-col gap-4">
+        {others.map((s) => (
+          <section key={s.id} className="flex flex-col gap-1">
+            <h3 className="eyebrow truncate">{s.name}</h3>
+            <ul className="flex flex-col gap-1">
+              {s.tracks.map((t) => {
+                const parts = layoutChart(t.sections).length;
+                return (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      disabled={!!busy}
+                      onClick={() => void copy(t)}
+                      className="flex w-full items-center gap-3 rounded-lg bg-surface-2 px-3 py-2.5 text-left touch-manipulation transition-colors hover:bg-accent disabled:opacity-60"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold">{t.title}</span>
+                        <span className="block font-mono text-xs text-muted-foreground">
+                          {[`${formatBpm(t.bpm)} BPM`, sigLabel(t.timeSignature, t.beatUnit), parts ? `chart, ${parts} part${parts === 1 ? "" : "s"}` : "no chart"].join(" · ")}
+                        </span>
+                        {here.has(t.title.trim().toLowerCase()) && <span className="block text-xs text-primary">Already in this setlist</span>}
+                      </span>
+                      {busy === t.id ? <LoaderCircle className="size-4 shrink-0 animate-spin" /> : <Copy className="size-4 shrink-0 text-muted-foreground" />}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))}
+        <Button variant="surface" size="lg" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
+
 function Content() {
   const router = useRouter();
   const lib = useLibrary();
@@ -66,6 +128,7 @@ function Content() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialog>(null);
   const [songDialog, setSongDialog] = useState<{ track: Track | null } | null>(null);
+  const [copying, setCopying] = useState(false);
   const [toDelete, setToDelete] = useState<{ kind: "setlist" | "track"; id: string; label: string } | null>(null);
 
   // Derived, not synced: falls back to the first setlist when nothing (or a deleted one) is selected.
@@ -73,6 +136,8 @@ function Content() {
 
   const atSetlistLimit = lib.setlists.length >= LIMITS.setlists;
   const atTrackLimit = !!selected && selected.tracks.length >= LIMITS.tracksPerSetlist;
+  /** There are songs in another setlist to copy here. */
+  const canCopy = !!selected && lib.setlists.some((s) => s.id !== selected.id && s.tracks.length > 0);
 
   function playSetlist(id: string, trackId?: string) {
     if (playing) usePlayer.getState().stop();
@@ -176,9 +241,16 @@ function Content() {
                 />
               )}
 
-              <Button className="mt-4 w-full" variant="surface" size="lg" disabled={atTrackLimit || lib.pending} onClick={() => setSongDialog({ track: null })}>
-                <Plus /> {atTrackLimit ? `Setlist is full (${LIMITS.tracksPerSetlist} songs)` : "Add song"}
-              </Button>
+              <div className="mt-4 flex gap-2">
+                <Button className="min-w-0 flex-1" variant="surface" size="lg" disabled={atTrackLimit || lib.pending} onClick={() => setSongDialog({ track: null })}>
+                  <Plus /> {atTrackLimit ? `Setlist is full (${LIMITS.tracksPerSetlist} songs)` : "Add song"}
+                </Button>
+                {!atTrackLimit && canCopy && (
+                  <Button className="min-w-0 flex-1" variant="surface" size="lg" disabled={lib.pending} onClick={() => setCopying(true)}>
+                    <Copy /> Copy a song
+                  </Button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="panel p-6 text-sm text-muted-foreground">Select or create a setlist to manage its songs.</div>
@@ -202,6 +274,8 @@ function Content() {
           />
         )}
       </Dialog>
+
+      {copying && selected && <CopySongDialog target={selected} onClose={() => setCopying(false)} />}
 
       <SongDialog
         open={!!songDialog}

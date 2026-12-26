@@ -11,7 +11,10 @@ import {
   MAX_BPM,
   MIN_BPM,
   TIME_SIGNATURES,
+  bpmTyping,
   coerceSubdivision,
+  formatBpm,
+  parseBpm,
   parseSig,
   sigLabel,
   subdivisionName,
@@ -38,7 +41,7 @@ function fromTrack(track: Track): FormState {
   const total = track.durationSec ?? 0;
   return {
     title: track.title,
-    bpm: String(track.bpm),
+    bpm: formatBpm(track.bpm),
     sig: sigLabel(track.timeSignature, track.beatUnit),
     subdivision: track.subdivision,
     countIn: track.countIn,
@@ -57,7 +60,7 @@ function fromDefaults(): FormState {
   const d = useSettings.getState();
   return {
     title: "",
-    bpm: String(d.defaultBpm),
+    bpm: formatBpm(d.defaultBpm),
     sig: sigLabel(d.defaultBeats, d.defaultBeatUnit),
     subdivision: coerceSubdivision(d.defaultSubdivision, d.defaultBeatUnit),
     countIn: d.defaultCountIn,
@@ -68,7 +71,7 @@ function fromDefaults(): FormState {
 
 function fromPlayer(base: FormState): FormState {
   const p = usePlayer.getState();
-  return { ...base, bpm: String(p.bpm), sig: sigLabel(p.beats, p.beatUnit), subdivision: p.subdivision, countIn: p.countIn };
+  return { ...base, bpm: formatBpm(p.bpm), sig: sigLabel(p.beats, p.beatUnit), subdivision: p.subdivision, countIn: p.countIn };
 }
 
 /** Add or edit a song. Pass `track` to edit; omit it to add. The form resets each time it opens. */
@@ -120,7 +123,7 @@ function SongForm({
     const totalSeconds = (Number(form.minutes) || 0) * 60 + (Number(form.seconds) || 0);
     const parsed = parseTrackInput({
       title: form.title,
-      bpm: /^\d+$/.test(form.bpm.trim()) ? Number(form.bpm) : NaN,
+      bpm: parseBpm(form.bpm),
       timeSignature: sig?.beats,
       beatUnit: sig?.unit,
       subdivision: form.subdivision,
@@ -143,7 +146,7 @@ function SongForm({
 
       <div className="grid grid-cols-2 gap-3">
         <Field label={`BPM (${MIN_BPM}–${MAX_BPM})`} htmlFor={`${uid}-bpm`}>
-          <Input id={`${uid}-bpm`} inputMode="numeric" value={form.bpm} onChange={(e) => set("bpm", e.target.value.replace(/\D/g, "").slice(0, 3))} />
+          <Input id={`${uid}-bpm`} inputMode="decimal" value={form.bpm} onChange={(e) => set("bpm", bpmTyping(e.target.value))} />
         </Field>
         <Field label="Time Signature" htmlFor={`${uid}-sig`}>
           <Select

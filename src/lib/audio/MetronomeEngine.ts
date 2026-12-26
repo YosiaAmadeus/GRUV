@@ -74,7 +74,7 @@ function isIos(): boolean {
 }
 
 /** Count-in words for the 2-bar cue. Bar 1 is "half time", bar 2 counts every beat. */
-function countInWord(beats: number, bar: number, beatInBar: number): { vocalKey: string; word: string } {
+export function countInWord(beats: number, bar: number, beatInBar: number): { vocalKey: string; word: string } {
   if (bar === 1) {
     if (beatInBar === 1) return { vocalKey: "intro", word: "INTRO" };
     const marks: Record<number, Record<number, string>> = {
@@ -99,7 +99,7 @@ const VOCAL_FILES = [
 ];
 
 /** A count beat that falls this close to the end of the section name still plays (the name's tail is quiet). */
-const PHRASE_TAIL = 0.04;
+export const PHRASE_TAIL = 0.04;
 /** The breath between a section's name and its dynamic, like a comma: "Verse two A, all in". */
 const PHRASE_GAP = 0.1;
 /**
@@ -228,6 +228,40 @@ export class MetronomeEngine {
   /** Cut off a running preview: everything not yet heard is cancelled. */
   stopPreview() {
     if (this.ctx && !this.playing) this.cancelScheduledAfter(this.ctx.currentTime);
+  }
+
+  // ---------------------------------------------------------------------------
+  // For the Practice page (PracticePlayer), which plays a recording with the same clicks and voice, through the same
+  // output. It does its own timing; the metronome is stopped while it plays.
+
+  /** The audio context, made on first use. */
+  audio(): AudioContext | null {
+    return this.ensureContext();
+  }
+
+  /** One click at `time`: tier 1 = the first beat of a bar, 2 = another counted beat, 3 = a soft click in between. Silent while muted. */
+  clickAt(time: number, tier: 1 | 2 | 3) {
+    this.playSoundKit(time, tier !== 3, tier === 1, 1);
+  }
+
+  /** Say a section's name from `time` on, over by `room` seconds (see sayName). Returns when it is over, also while muted. */
+  sayNameAt(time: number, say: CueSay, room: number): number {
+    return this.sayName(time, say, room);
+  }
+
+  /** Say one count-in word ("2", "intro") at `time`. */
+  sayCountAt(time: number, vocalKey: string, firstBar: boolean) {
+    this.playVocalCount(time, vocalKey, firstBar);
+  }
+
+  /** The audio time coming out of the speaker right now, or 0 before there is a context. */
+  heardTime(): number {
+    return this.ctx ? this.audioTimeHeardAt(this.ctx, performance.now()) : 0;
+  }
+
+  /** Cut off every click and word scheduled after `time`. */
+  cancelAfter(time: number) {
+    this.cancelScheduledAfter(time);
   }
 
   /** Resume after the OS suspended/interrupted audio (phone call, app switch). */
@@ -851,6 +885,11 @@ export class MetronomeEngine {
 
   private track(node: AudioScheduledSourceNode, time: number) {
     this.scheduled.push({ node, time });
+    // The Practice page schedules through here while the metronome's own loop (which tidies up as it goes) is not running.
+    if (this.scheduled.length > 512 && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.scheduled = this.scheduled.filter((s) => s.time > now - 1);
+    }
   }
 
   private cancelScheduledAfter(time: number) {

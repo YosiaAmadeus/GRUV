@@ -5,7 +5,7 @@ import { ChevronLeft, ChevronRight, Eye, EyeOff, Minimize2, Play, RefreshCw, Squ
 import { BeatBars } from "@/components/app/BeatBars";
 import { CueBadge } from "@/components/app/CueBadge";
 import { cn } from "@/lib/cn";
-import { sigLabel } from "@/lib/music";
+import { formatBpm, sigLabel } from "@/lib/music";
 import { layoutChart, sectionAtBar } from "@/lib/chart";
 import { COUNT_IN_BAR, countInNote, nextNoteAfter, noteAtBar } from "@/lib/notes";
 import { usePlayer } from "@/lib/store/player";
@@ -170,7 +170,7 @@ export function StageOverlay() {
   const counting = playing && position?.countIn;
   // Two bars before a new section the spoken cue is shown too: its name, then the beats counted out.
   const cueing = playing && !!position?.cueing;
-  const display = counting ? (position?.countText ?? "•") : cueing && position?.cueText ? position.cueText : String(bpm);
+  const display = counting ? (position?.countText ?? "•") : cueing && position?.cueText ? position.cueText : formatBpm(bpm);
   // Long words ("INTRO", "PRE-CHORUS 2A") shrink so they still fit between the arrows. A cue with a dynamic ("VERSE 2" and
   // "ALL IN") has a line for each, so it also shrinks to fit two lines in the height of the number.
   const lines = display.split("\n");
@@ -396,7 +396,7 @@ export function StageOverlay() {
           {showNext &&
             (next ? (
               <>
-                Next: <span className="font-semibold text-foreground">{next.title}</span> · {next.bpm} BPM
+                Next: <span className="font-semibold text-foreground">{next.title}</span> · {formatBpm(next.bpm)} BPM
               </>
             ) : setlist ? (
               "Last song in the setlist"

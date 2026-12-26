@@ -6,6 +6,7 @@ import { installBackButton } from "@/lib/backButton";
 import { useInstall, type BeforeInstallPromptEvent } from "@/lib/store/install";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
+import { usePractice } from "@/lib/store/practice";
 import { useSettings } from "@/lib/store/settings";
 import { toast } from "@/lib/store/toast";
 import { useUi } from "@/lib/store/ui";
@@ -18,6 +19,7 @@ import { useAuthStatus } from "@/lib/useAuthStatus";
 export function MetronomeController() {
   const { status } = useAuthStatus();
   const playing = usePlayer((s) => s.playing);
+  const practicing = usePractice((s) => s.playing);
   const stage = useUi((s) => s.stage);
   const wakeLock = useSettings((s) => s.wakeLock);
   const libraryStatus = useLibrary((s) => s.status);
@@ -171,9 +173,9 @@ export function MetronomeController() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [playing, stage]);
 
-  // Keep the screen on while playing or on stage.
+  // Keep the screen on while playing (the metronome, or a recording on the Practice page) or on stage.
   useEffect(() => {
-    if (!wakeLock || !(playing || stage) || !("wakeLock" in navigator)) return;
+    if (!wakeLock || !(playing || practicing || stage) || !("wakeLock" in navigator)) return;
     let sentinel: WakeLockSentinel | null = null;
     let cancelled = false;
     const acquire = async () => {
@@ -196,7 +198,7 @@ export function MetronomeController() {
       document.removeEventListener("visibilitychange", reacquire);
       void sentinel?.release().catch(() => {});
     };
-  }, [wakeLock, playing, stage]);
+  }, [wakeLock, playing, practicing, stage]);
 
   // Keyboard shortcuts: Space play/stop, M mute, Esc stop (or leave stage).
   useEffect(() => {

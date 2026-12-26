@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { getEngine } from "@/lib/audio/engine";
+import { getEngine, getPractice } from "@/lib/audio/engine";
 import type { TickEvent } from "@/lib/audio/MetronomeEngine";
 import {
   bpmFromTaps,
@@ -190,6 +190,7 @@ export const usePlayer = create<PlayerState>()(
         // (Free Tempo has no song, so it always counts in). `guideOff` is the flag for "under way": it also switches the
         // chart labels, notes and spoken cues off, which no longer line up once the song has been interrupted.
         const resuming = get().guideOff && !!loadedTrack();
+        getPractice().pause(); // one thing plays at a time: a recording on the Practice page stops for the metronome
         get().refreshPlan();
         if (!engine().start(!resuming)) {
           toast.error("Audio isn't available in this browser.");

@@ -209,7 +209,8 @@ export interface CuePlan {
   endsFree: boolean;
 }
 
-function cueSay(section: LaidOutSection): CueSay {
+/** How a section is said as a cue (also before a part on the Practice page). */
+export function cueSay(section: LaidOutSection): CueSay {
   return {
     kind: section.kind,
     number: section.number,

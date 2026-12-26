@@ -3,8 +3,10 @@
 // Server actions are public POST endpoints: every argument is validated and every
 // query is scoped to the signed-in user, so one user can never touch another's data.
 
+import type { Prisma } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions, isAllowedEmail } from "@/lib/auth";
+import { parsePractice } from "@/lib/practice";
 import { prisma } from "@/lib/prisma";
 import { LIMITS, parseChartInput, parseId, parseSetlistName, parseTrackInput, parseTrackSettings } from "@/lib/validation";
 import type { ActionResult, SetlistWithTracks } from "@/lib/types";
@@ -108,6 +110,7 @@ export async function duplicateSetlist(id: unknown): Promise<ActionResult<{ id: 
               countIn: t.countIn,
               noteMode: t.noteMode,
               durationSec: t.durationSec,
+              ...(t.practice !== null ? { practice: t.practice as Prisma.InputJsonValue } : {}),
               order: i,
               notes: { create: t.notes.map((n) => ({ bar: n.bar, text: n.text })) },
               sections: {
@@ -148,6 +151,46 @@ export async function addTrack(setlistId: unknown, input: unknown): Promise<Acti
       const last = await tx.track.aggregate({ where: { setlistId: setlist.id }, _max: { order: true } });
       return tx.track.create({
         data: { ...parsed.value, setlistId: setlist.id, order: (last._max.order ?? -1) + 1 },
+        select: { id: true },
+      });
+    });
+    return ok(created);
+  });
+}
+
+/** Copy a song, with its chart, bar notes and practice marks, to the end of a setlist (another one, usually). */
+export async function copyTrack(trackId: unknown, setlistId: unknown): Promise<ActionResult<{ id: string }>> {
+  const tid = parseId(trackId);
+  const sid = parseId(setlistId);
+  if (!tid.ok) return fail(tid.error);
+  if (!sid.ok) return fail(sid.error);
+  return run(async (userId) => {
+    const created = await prisma.$transaction(async (tx) => {
+      const source = await tx.track.findFirst({
+        where: { id: tid.value, setlist: { userId } },
+        include: { notes: { orderBy: { bar: "asc" } }, sections: { orderBy: { order: "asc" } } },
+      });
+      const setlist = await tx.setlist.findFirst({ where: { id: sid.value, userId }, select: { id: true } });
+      if (!source || !setlist) throw new UserError(NOT_FOUND);
+      const count = await tx.track.count({ where: { setlistId: setlist.id } });
+      if (count >= LIMITS.tracksPerSetlist) throw new UserError(`A setlist can hold up to ${LIMITS.tracksPerSetlist} songs.`);
+      const last = await tx.track.aggregate({ where: { setlistId: setlist.id }, _max: { order: true } });
+      return tx.track.create({
+        data: {
+          title: source.title,
+          bpm: source.bpm,
+          timeSignature: source.timeSignature,
+          beatUnit: source.beatUnit,
+          subdivision: source.subdivision,
+          countIn: source.countIn,
+          noteMode: source.noteMode,
+          durationSec: source.durationSec,
+          ...(source.practice !== null ? { practice: source.practice as Prisma.InputJsonValue } : {}),
+          order: (last._max.order ?? -1) + 1,
+          setlistId: setlist.id,
+          notes: { create: source.notes.map((n) => ({ bar: n.bar, text: n.text })) },
+          sections: { create: source.sections.map((s) => ({ order: s.order, kind: s.kind, variant: s.variant, dynamic: s.dynamic, bars: s.bars })) },
+        },
         select: { id: true },
       });
     });
@@ -208,6 +251,21 @@ export async function saveTrackChart(trackId: unknown, input: unknown): Promise<
       }
     });
     return ok(null);
+  });
+}
+
+/** Save where each part starts in the song's recording (Practice page) and the recording's tempo. The recording isn't uploaded. */
+export async function saveTrackPractice(trackId: unknown, input: unknown): Promise<ActionResult> {
+  const pid = parseId(trackId);
+  const parsed = parsePractice(input);
+  if (!pid.ok) return fail(pid.error);
+  if (!parsed.ok) return fail(parsed.error);
+  return run(async (userId) => {
+    const { count } = await prisma.track.updateMany({
+      where: { id: pid.value, setlist: { userId } },
+      data: { practice: parsed.value as unknown as Prisma.InputJsonValue },
+    });
+    return count ? ok(null) : fail(NOT_FOUND);
   });
 }
 

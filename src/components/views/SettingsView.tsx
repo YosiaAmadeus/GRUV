@@ -11,7 +11,21 @@ import { Input } from "@/components/ui/Field";
 import { Select } from "@/components/ui/Select";
 import { Switch } from "@/components/ui/Switch";
 import { getEngine } from "@/lib/audio/engine";
-import { MAX_BPM, MIN_BPM, TIME_SIGNATURES, clampBpm, coerceSubdivision, parseSig, sigLabel, subdivisionName, subdivisionsFor, type Subdivision } from "@/lib/music";
+import {
+  MAX_BPM,
+  MIN_BPM,
+  TIME_SIGNATURES,
+  bpmTyping,
+  clampBpm,
+  coerceSubdivision,
+  formatBpm,
+  parseBpm,
+  parseSig,
+  sigLabel,
+  subdivisionName,
+  subdivisionsFor,
+  type Subdivision,
+} from "@/lib/music";
 import { isIosDevice, isStandalone, noopSubscribe, subscribeDisplayMode } from "@/lib/installEnv";
 import { useInstall } from "@/lib/store/install";
 import { useSettings } from "@/lib/store/settings";
@@ -32,21 +46,22 @@ function Row({ id, title, description, children }: { id: string; title: string; 
 
 /** Tempo field that can be cleared and retyped; the value is applied (and kept within range) when you leave it or press Enter. */
 function BpmField({ value, onCommit }: { value: number; onCommit: (bpm: number) => void }) {
-  const [text, setText] = useState(String(value));
+  const [text, setText] = useState(formatBpm(value));
   const commit = () => {
-    if (text === "") return setText(String(value)); // nothing typed: keep the current value
-    const bpm = clampBpm(Number(text));
-    setText(String(bpm));
+    const typed = parseBpm(text);
+    if (!Number.isFinite(typed)) return setText(formatBpm(value)); // nothing (or no number) typed: keep the current value
+    const bpm = clampBpm(typed);
+    setText(formatBpm(bpm));
     if (bpm !== value) onCommit(bpm);
   };
   return (
     <>
       <Input
         id="def-bpm"
-        inputMode="numeric"
+        inputMode="decimal"
         autoComplete="off"
         value={text}
-        onChange={(e) => setText(e.target.value.replace(/\D/g, "").slice(0, 3))}
+        onChange={(e) => setText(bpmTyping(e.target.value))}
         onBlur={commit}
         onKeyDown={(e) => e.key === "Enter" && commit()}
         aria-describedby="def-bpm-range"
@@ -322,7 +337,7 @@ export function SettingsView() {
         >
           <Switch id="stage-hold" checked={s.stageHoldToExit} onCheckedChange={(v) => s.update({ stageHoldToExit: v })} />
         </Row>
-        <Row id="wake-lock" title="Keep screen awake" description="While playing and on the stage screen.">
+        <Row id="wake-lock" title="Keep screen awake" description="While the metronome or a recording plays, and on the stage screen.">
           <Switch id="wake-lock" checked={s.wakeLock} onCheckedChange={(v) => s.update({ wakeLock: v })} />
         </Row>
       </Section>
@@ -339,7 +354,23 @@ export function SettingsView() {
           </div>
           <p className="text-sm font-semibold">Stage-Ready Chart Sequencer</p>
           <p className="text-sm text-muted-foreground">
-            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone. Lay out each song as sections like Verse and Chorus, give a section a dynamic like All In or Build Up, and pin a note to any bar, like &ldquo;Drum fill&rdquo;. The stage shows where you are and the note when the song gets there. With the count-in cue on, the count-in opens with the first section of the chart, so a song that starts with a verse is counted in with &ldquo;Verse&rdquo;, in two bars or in one. After that the metronome says each next section and its dynamic (&ldquo;Verse 2A, all in&rdquo;) two bars before it, then counts you in, and when a chart ends it can move straight on to the next song. The phone&apos;s Back button won&apos;t close GRUV by accident: it takes two presses, and while the metronome plays it won&apos;t close GRUV at all. The song that is playing, its chart included, can&apos;t be changed until you stop it.
+            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo (decimals too, like 72.5) and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone. A song you play again can be copied to another setlist, chart and notes included. Lay out each song as sections like Verse and Chorus, give a section a dynamic like All In or Build Up, and pin a note to any bar, like &ldquo;Drum fill&rdquo;. The stage shows where you are and the note when the song gets there. With the count-in cue on, the count-in opens with the first section of the chart, so a song that starts with a verse is counted in with &ldquo;Verse&rdquo;, in two bars or in one. After that the metronome says each next section and its dynamic (&ldquo;Verse 2A, all in&rdquo;) two bars before it, then counts you in, and when a chart ends it can move straight on to the next song. The phone&apos;s Back button won&apos;t close GRUV by accident: it takes two presses, and while the metronome plays it won&apos;t close GRUV at all. The song that is playing, its chart included, can&apos;t be changed until you stop it.
+          </p>
+          <p className="text-sm text-muted-foreground">
+            The Practice page plays a song&apos;s recording with the click on top. Add a recording and GRUV finds its beat right on your device
+            (nothing is uploaded), and the click follows it. The tempo is read a few bars at a time, so hits, pushes, fills and loud or quiet parts don&apos;t move it, and loud
+            offbeats (like an open hi-hat on every &ldquo;and&rdquo;) don&apos;t pull the click off the beat. When a live band speeds up or slows down, so does the click, right into a
+            last chord that slows down; a song recorded to a click gets a perfectly even one, and a part with no beat keeps the tempo around it. The click starts where the
+            beat does, so an intro played freely gets none. The band&apos;s last hit gets a click, even one pushed a little early, and the click goes on for two more bars
+            over the last chord, so it doesn&apos;t stop dead. The tempo comes from the recording itself, not from the song&apos;s settings, and it is offered for the song. If the click runs at
+            double or half the speed, or the accent falls on the wrong beat, a tap puts it right, or you can play against a steady tempo instead.
+            Mark the parts you want to work on, from the song&apos;s chart or by tapping as you listen, and each mark lands on the beat (on the bar line, when a tap comes a beat off it; a part that
+            doesn&apos;t come out in whole bars is shown, so a mark that is a beat off is easy to find). The
+            marks can then become the song&apos;s chart for the Play page, each part as many bars as were counted along the recording. Play from
+            the top or jump to a part, counted in (with its name) in time with the recording, or loop it. As the song plays on, each part&apos;s
+            name and dynamic is said before it, as on the Play page. Turn the click off in a part that has no beat (the
+            part after it is counted in, so the click never comes in unannounced). The recording stays on the device you added it on; the
+            marks and the click&apos;s fixes are saved with the song. A song deleted on another device has its recording cleared here too.
           </p>
           <p className="text-xs text-muted-foreground">Made by Yosia Amadeus.</p>
         </div>

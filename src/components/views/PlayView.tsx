@@ -12,13 +12,36 @@ import { Select } from "@/components/ui/Select";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Switch";
 import { cn } from "@/lib/cn";
-import { MAX_BPM, MIN_BPM, SOUND_KITS, TIME_SIGNATURES, isSoundKit, meterInfo, parseSig, sigLabel, subdivisionLabel, subdivisionName, subdivisionsFor } from "@/lib/music";
+import {
+  MAX_BPM,
+  MIN_BPM,
+  SOUND_KITS,
+  TIME_SIGNATURES,
+  bpmTyping,
+  formatBpm,
+  isSoundKit,
+  meterInfo,
+  parseBpm,
+  parseSig,
+  sigLabel,
+  subdivisionLabel,
+  subdivisionName,
+  subdivisionsFor,
+} from "@/lib/music";
 import { useLibrary } from "@/lib/store/library";
 import { hasUnsavedChanges, usePlayer } from "@/lib/store/player";
 import { PLAYING_SONG_LOCKED, isPlayingTrack, useCurrentTrack } from "@/lib/store/selectors";
 import { toast } from "@/lib/store/toast";
 import { useUi } from "@/lib/store/ui";
 import { LIMITS } from "@/lib/validation";
+
+/**
+ * Font size for the tempo: as big as the screen size allows (--bpm-max), but never wider than the room between the
+ * - and + buttons, so "300" or "172.25" can't run over them. A digit of the mono font is 0.6 em wide.
+ */
+function bpmFont(chars: number) {
+  return { fontSize: `min(var(--bpm-max), ${(100 / (Math.max(3, chars) * 0.62)).toFixed(2)}cqw)` };
+}
 
 function Readout({ label, value }: { label: string; value: string }) {
   return (
@@ -61,8 +84,8 @@ export function PlayView() {
   const unit = p.beatUnit;
 
   function commitBpm() {
-    const n = Number(draft);
-    if (!draft || !Number.isInteger(n) || n < MIN_BPM || n > MAX_BPM) toast.error(`BPM must be between ${MIN_BPM} and ${MAX_BPM}`);
+    const n = parseBpm(draft);
+    if (!(n >= MIN_BPM && n <= MAX_BPM)) toast.error(`BPM must be between ${MIN_BPM} and ${MAX_BPM}, like 72 or 72.5`);
     else p.setBpm(n);
     setEditing(false);
   }
@@ -128,11 +151,11 @@ export function PlayView() {
 
         <div className="panel flex flex-col items-center gap-5 p-4 sm:p-5 md:p-8">
           <div className="flex w-full items-center justify-between gap-2 sm:gap-3">
-            <Button variant="surface" size="xl" className="w-16 shrink-0 px-0 sm:w-20 md:w-24" aria-label="Decrease BPM" onClick={() => p.nudgeBpm(-1)}>
+            <Button variant="surface" size="xl" className="w-16 shrink-0 px-0 sm:w-20 xl:w-24" aria-label="Decrease BPM" onClick={() => p.nudgeBpm(-1)}>
               <Minus />
             </Button>
-            {/* A container, so a long cue word can be sized to the room between the buttons (cqw). */}
-            <div className="@container flex min-w-0 flex-1 flex-col items-center">
+            {/* A container, so the tempo and a long cue word can be sized to the room between the buttons (cqw). */}
+            <div className="@container flex min-w-0 flex-1 flex-col items-center [--bpm-max:3.75rem] sm:[--bpm-max:4.5rem] md:[--bpm-max:8rem]">
               {counting || cueing ? (
                 <div
                   className={cn(
@@ -147,28 +170,30 @@ export function PlayView() {
               ) : editing ? (
                 <input
                   autoFocus
-                  inputMode="numeric"
+                  inputMode="decimal"
                   aria-label="BPM"
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                  onChange={(e) => setDraft(bpmTyping(e.target.value))}
                   onBlur={commitBpm}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") commitBpm();
                     if (e.key === "Escape") setEditing(false);
                   }}
-                  className="tabular w-[3.2ch] rounded-lg bg-transparent text-center font-mono text-6xl font-extrabold outline-none ring-2 ring-primary sm:text-7xl md:text-9xl"
+                  className="tabular max-w-full rounded-lg bg-transparent text-center font-mono font-extrabold leading-none outline-none ring-2 ring-primary"
+                  style={{ ...bpmFont(draft.length), width: `${Math.max(3, draft.length) + 0.4}ch` }}
                 />
               ) : (
                 <button
                   type="button"
-                  aria-label={`Edit BPM, currently ${p.bpm}`}
+                  aria-label={`Edit BPM, currently ${formatBpm(p.bpm)}`}
                   onClick={() => {
-                    setDraft(String(p.bpm));
+                    setDraft(formatBpm(p.bpm));
                     setEditing(true);
                   }}
-                  className="tabular rounded-lg font-mono text-6xl font-extrabold leading-none sm:text-7xl md:text-9xl"
+                  className="tabular rounded-lg font-mono font-extrabold leading-none"
+                  style={bpmFont(formatBpm(p.bpm).length)}
                 >
-                  {p.bpm}
+                  {formatBpm(p.bpm)}
                 </button>
               )}
               <span className="eyebrow mt-2 text-center">{counting || cueing ? (
@@ -176,11 +201,11 @@ export function PlayView() {
               ) : (
                 <>
                   BPM <span className="font-sans text-base normal-case leading-none">{meterInfo(p.beats, unit).bpmSymbol}</span>
-                  {unit === 8 && p.beats === 6 && <> (♩. = {Math.round(p.bpm / 3)})</>} · tap to edit
+                  {unit === 8 && p.beats === 6 && <> (♩. = {formatBpm(Math.round((p.bpm / 3) * 10) / 10)})</>} · tap to edit
                 </>
               )}</span>
             </div>
-            <Button variant="surface" size="xl" className="w-16 shrink-0 px-0 sm:w-20 md:w-24" aria-label="Increase BPM" onClick={() => p.nudgeBpm(1)}>
+            <Button variant="surface" size="xl" className="w-16 shrink-0 px-0 sm:w-20 xl:w-24" aria-label="Increase BPM" onClick={() => p.nudgeBpm(1)}>
               <Plus />
             </Button>
           </div>
