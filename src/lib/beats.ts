@@ -651,18 +651,19 @@ function keepPulse(beats: number[], pulse: Float64Array): number[] {
  * How a band slowing down into the last chord (a ritardando) is followed past the beats found at the song's tempo:
  * each next beat is the strongest onset a little before or later than the last gap ([early, late] of it), at least
  * this strong against a typical beat. The last chord may come early instead, pushed into its beat (from `pushed` of the
- * gap on, often an eighth early): it then takes that beat's click, so the count ends where the band does (on the 1).
+ * gap on, often an eighth early): that beat still gets its click, on time, so the count ends where the band does (on the 1).
  */
 const FOLLOW = { early: 0.92, late: 1.2, pushed: 0.4, height: 0.5 } as const;
 
 /**
  * The beats after the last one found, where the band slows down to the end: from the last beat on an onset, on along
  * the strong onsets that come a little later each time. Stops at the first gap with none (the last chord ringing), or
- * on the last chord pushed early with nothing after it but its ring. `at` is in frames, each on its onset.
+ * on the last chord pushed early with nothing after it but its ring: then `pushed`, and that beat is left for the caller
+ * to place (see trackBeats). `at` is in frames, each on its onset.
  */
-function followOn(at: number[], o: Float32Array, typical: number): number[] {
+function followOn(at: number[], o: Float32Array, typical: number): { beats: number[]; pushed: boolean } {
   const out: number[] = [];
-  if (at.length < 2) return out;
+  if (at.length < 2) return { beats: out, pushed: false };
   // The strongest onset from one frame to another, at least FOLLOW.height of a typical beat; -1 when there is none.
   const strongest = (from: number, to: number) => {
     let best = -1;
@@ -679,8 +680,7 @@ function followOn(at: number[], o: Float32Array, typical: number): number[] {
       // Only when the recording goes on long enough after it to tell that nothing follows (not one cut off mid-song).
       const pushed = strongest(prev + FOLLOW.pushed * gap, prev + FOLLOW.early * gap);
       const after = pushed + FOLLOW.late * gap;
-      if (pushed >= 0 && after < o.length - 2 && strongest(pushed + FOLLOW.pushed * gap, after) < 0) out.push(peakNear(o, pushed).at);
-      return out;
+      return { beats: out, pushed: pushed >= 0 && after < o.length - 2 && strongest(pushed + FOLLOW.pushed * gap, after) < 0 };
     }
     const next = peakNear(o, best).at;
     out.push(next);
@@ -757,7 +757,10 @@ export function trackBeats(env: OnsetEnvelope, hintBpm?: number, unit: 4 | 8 = 4
   const even = evenOut(repairSlips(at.slice(0, end), o), o);
   const heard = even.map((f) => peakNear(o, f).height >= WEAK * typical);
   const toSeconds = (f: number) => env.start + f / env.fps + CALIBRATION;
-  const times = [...steadyGrid(smoothBeats(even, heard).map(toSeconds)), ...tail.map(toSeconds)];
+  const times = [...steadyGrid(smoothBeats(even, heard).map(toSeconds)), ...tail.beats.map(toSeconds)];
+  // A last chord pushed early still gets its beat's click, but where that beat is at the pace the band ended at: the
+  // band plays ahead of the click, and the click (and the bars it goes on for after) doesn't jump.
+  if (tail.pushed && times.length >= 2) times.push(2 * times[times.length - 1] - times[times.length - 2]);
   return times.map((t) => Math.round(t * 1000) / 1000);
 }
 

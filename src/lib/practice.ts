@@ -449,14 +449,16 @@ export function planClicks(input: PlanInput): ClickPlan {
     for (; i >= 0 && i < n && beats[i] < to - EPS; i += step) own.push(i);
     if (!silent[p]) own.forEach((index, k) => emit(index, k, p, Math.floor(k / perBar) + 1, Math.min(to, duration)));
     // Its average pace, first beat to last: steadier than any one gap (each carries a few ms of where the beats were found).
-    const span = own.length > 1 ? beats[own[own.length - 1]] - beats[own[0]] : 0;
+    // The band's last hit is left out: pushed early or held, it says nothing about how fast the part goes.
+    const paced = own.length > 2 && own[own.length - 1] + step >= n ? own.slice(0, -1) : own;
+    const span = paced.length > 1 ? beats[paced[paced.length - 1]] - beats[paced[0]] : 0;
     return {
       from,
       to,
       anchor: a,
       silent: silent[p],
       beats: own.length,
-      bpm: span > 0 ? bpmOf(span / (own.length - 1)) : null,
+      bpm: span > 0 ? bpmOf(span / (paced.length - 1)) : null,
       countIn: silent[p] || a === null ? null : countIn(a),
       leadIn: false,
     };

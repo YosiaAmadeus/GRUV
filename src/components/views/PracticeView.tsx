@@ -824,7 +824,10 @@ function PartsPanel({ track, data, plan, labels }: { track: Track; data: Practic
     const p = plan.parts[i];
     const m = data.marks[i];
     const runsOut = i === data.marks.length - 1; // the last part, with no end of the song marked, runs on to wherever the beats stop
-    return !!p && !runsOut && !p.silent && m.kind !== SONG_END && p.beats > 0 && p.beats % plan.perBar !== 0;
+    // The band stops in it: its last bar is the last hit alone (a final "1"), and no count comes after it to put off.
+    const lastBeat = plan.beats[plan.beats.length - 1];
+    const songEnds = !!p && data.marks[i + 1]?.kind === SONG_END && lastBeat >= p.from && lastBeat < p.to;
+    return !!p && !runsOut && !songEnds && !p.silent && m.kind !== SONG_END && p.beats > 0 && p.beats % plan.perBar !== 0;
   }
   const anyOffBar = data.marks.some((_, i) => offBar(i));
 
