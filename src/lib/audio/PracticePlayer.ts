@@ -92,6 +92,13 @@ const LOOKAHEAD_VISIBLE = 0.15;
 const LOOKAHEAD_HIDDEN = 1.5;
 /** A start is scheduled this far ahead, so its first notes aren't late. */
 const START_LEAD = 0.08;
+/**
+ * After a quiet while (or with the audio suspended) the output may have gone to sleep: browsers stop it after some
+ * silence, and waking it takes a moment, which swallowed the first clicks of a count-in. Such a start is scheduled this
+ * far ahead, with an inaudible signal from the tap on to wake the output up.
+ */
+const WAKE_LEAD = 0.3;
+const QUIET_AFTER = 1;
 /** Every cut in the recording (start, stop, jump, the turn of a loop) fades over this long, so it never clicks. */
 const FADE = 0.006;
 /** See MetronomeEngine: a light is shown this much before its click is heard. */
@@ -135,6 +142,8 @@ export class PracticePlayer {
   private countIn: CountIn | null = null;
   /** Where the recording stands while paused. */
   private pausedAt = 0;
+  /** Context time it went quiet at (a pause, the end), or -Infinity before it has played. */
+  private quietFrom = -Infinity;
   private queue: Array<PracticeTick & { time: number }> = [];
   private listeners = new Set<(event: PracticeEvent) => void>();
   private worker: Worker | null = null;
@@ -258,6 +267,7 @@ export class PracticePlayer {
     this.pausedAt = this.position();
     const ctx = this.engine.audio();
     if (ctx) this.cut(ctx.currentTime);
+    if (ctx) this.quietFrom = ctx.currentTime;
     this.stopLoops();
     this.emit({ type: "tick", tick: null });
     this.emit({ type: "state", playing: false });
@@ -282,6 +292,7 @@ export class PracticePlayer {
     const ctx = this.engine.audio();
     const buffer = this.buffer;
     if (!ctx || !buffer) return false;
+    const asleep = ctx.state !== "running" || (!this.playing && ctx.currentTime - this.quietFrom > QUIET_AFTER);
     if (ctx.state !== "running") void ctx.resume().catch(() => {});
     this.watch(ctx);
     if (!this.bus) {
@@ -289,7 +300,8 @@ export class PracticePlayer {
       this.bus.gain.value = this.volume;
       this.bus.connect(ctx.destination);
     }
-    const at = ctx.currentTime + START_LEAD;
+    const at = ctx.currentTime + (asleep ? WAKE_LEAD : START_LEAD);
+    if (asleep) this.wake(ctx, at);
     this.cut(at);
     this.countIn = null;
 
@@ -322,6 +334,23 @@ export class PracticePlayer {
     }
     this.schedule();
     return true;
+  }
+
+  /**
+   * Wake the output up before a start at `at`: a signal far below hearing (-80 dB) from now until just after it. A
+   * silent buffer wouldn't do, as the browser goes by whether the output is silent.
+   */
+  private wake(ctx: AudioContext, at: number) {
+    try {
+      const source = ctx.createConstantSource();
+      source.offset.value = 1e-4;
+      source.connect(ctx.destination);
+      source.start();
+      source.stop(at + 0.1);
+      source.onended = () => source.disconnect();
+    } catch {
+      // No ConstantSourceNode (old browsers): the longer lead alone has to do.
+    }
   }
 
   /** Where a pass that starts at `pos` ends: the end of the loop when it plays into the loop, else the end of the recording. */
@@ -508,6 +537,7 @@ export class PracticePlayer {
       // The recording has played to its end: ready to start again from the top.
       this.playing = false;
       this.pausedAt = 0;
+      this.quietFrom = now;
       this.runs = [];
       this.stopLoops();
       this.emit({ type: "tick", tick: null });

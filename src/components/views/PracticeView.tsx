@@ -455,6 +455,8 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
   const hasBeats = plan.beats.length >= 2;
   const setScale = (s: 1 | 2 | 0.5) => practice().setScale(scale === s ? 1 : s);
   const tapOne = () => practice().tapOne();
+  // One tempo all through is shown as it is; a tempo that moves, as the song's average.
+  const shown = plan.even ? plan.bpm : (plan.average ?? plan.bpm);
 
   let status: ReactNode;
   if (steady) status = <>A steady click at the tempo below, the same all through.</>;
@@ -477,12 +479,13 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
   else
     status = (
       <>
-        Follows the recording · about <span className="font-mono font-semibold text-foreground">{plan.bpm !== null ? formatBpm(plan.bpm) : "?"}</span>&nbsp;BPM{" "}
+        Follows the recording · {plan.even ? "" : "about "}
+        <span className="font-mono font-semibold text-foreground">{shown !== null ? formatBpm(shown) : "?"}</span>&nbsp;BPM{plan.even ? "" : " on average"}{" "}
         <span className="whitespace-nowrap">(the song is set to {formatBpm(track.bpm)})</span>
       </>
     );
   // The song's tempo was only a guess: offer what the recording goes at (whole when it is that close to whole).
-  const found = !steady && scale === 1 && hasBeats && plan.bpm !== null ? (Math.abs(plan.bpm - Math.round(plan.bpm)) <= 0.15 ? Math.round(plan.bpm) : plan.bpm) : null;
+  const found = !steady && scale === 1 && hasBeats && shown !== null ? (Math.abs(shown - Math.round(shown)) <= 0.15 ? Math.round(shown) : shown) : null;
   const suggest = found !== null && isValidBpm(found) && Math.abs(found - track.bpm) >= 0.5 ? found : null;
   async function useFound() {
     if (suggest === null) return;
@@ -508,7 +511,10 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
       <p className="text-sm text-muted-foreground">{status}</p>
       {suggest !== null && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-sm">
-          <span className="min-w-0 flex-1">The recording goes at about {formatBpm(suggest)} BPM. Set the song to that, for the Play page too?</span>
+          <span className="min-w-0 flex-1">
+            The recording goes at {plan.even ? "" : "about "}
+            {formatBpm(suggest)} BPM{plan.even ? "" : " on average"}. Set the song to that, for the Play page too?
+          </span>
           <Button variant="active" size="sm" onClick={useFound}>
             Use {formatBpm(suggest)} BPM
           </Button>
@@ -544,11 +550,12 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
               >
                 <Flag /> This is 1
               </Button>
-              {!steady && data.one !== null && (
+              {/* The tapped "1" counts the bars only while no part is marked (each mark is a "1" of its own). */}
+              {!steady && data.one !== null && (!data.marks.length || data.marks[0].kind === SONG_END) && (
                 <span className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                  Set by hand at <span className="font-mono">{formatTime(data.one)}</span>
+                  You tapped the &ldquo;1&rdquo; at <span className="font-mono">{formatTime(data.one)}</span>
                   <Button variant="ghost" size="sm" onClick={() => edit((d) => ({ ...d, one: null }))}>
-                    Guess again
+                    Let GRUV find it
                   </Button>
                 </span>
               )}

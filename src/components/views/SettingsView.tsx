@@ -361,13 +361,15 @@ export function SettingsView() {
             (nothing is uploaded), and the click follows it. The tempo is read a few bars at a time, so hits, pushes, fills and loud or quiet parts don&apos;t move it, and loud
             offbeats (like an open hi-hat on every &ldquo;and&rdquo;) don&apos;t pull the click off the beat. When a live band speeds up or slows down, so does the click, right into a
             last chord that slows down; a song recorded to a click gets a perfectly even one, and a part with no beat keeps the tempo around it. The click starts where the
-            beat does, so an intro played freely gets none. The band&apos;s last hit gets a click, even one pushed a little early, and the click goes on for two more bars
-            over the last chord, so it doesn&apos;t stop dead. The tempo comes from the recording itself, not from the song&apos;s settings, and it is offered for the song. If the click runs at
+            beat does, so an intro played freely gets none. The band&apos;s last hit gets a click, even one pushed a little early, and the click goes on over the last chord, so it
+            doesn&apos;t stop dead: up to the End of song mark when there is one, or else for two more bars. The tempo comes from the recording itself, not
+            from the song&apos;s settings, and it is offered for the song: as it is when the recording keeps one tempo, or as its average when it moves. If the click runs at
             double or half the speed, or the accent falls on the wrong beat, a tap puts it right, or you can play against a steady tempo instead.
             Mark the parts you want to work on, from the song&apos;s chart or by tapping as you listen, and each mark lands on the beat (on the bar line, when a tap comes a beat off it; a part that
             doesn&apos;t come out in whole bars is shown, so a mark that is a beat off is easy to find). The
             marks can then become the song&apos;s chart for the Play page, each part as many bars as were counted along the recording. Play from
-            the top or jump to a part, counted in (with its name) in time with the recording, or loop it. As the song plays on, each part&apos;s
+            the top or jump to a part, counted in (with its name) in time with the recording, or loop it; once a part is marked, the click comes in with
+            the count-in into the first one, never before it. As the song plays on, each part&apos;s
             name and dynamic is said before it, as on the Play page. Turn the click off in a part that has no beat (the
             part after it is counted in, so the click never comes in unannounced). The recording stays on the device you added it on; the
             marks and the click&apos;s fixes are saved with the song. A song deleted on another device has its recording cleared here too.

@@ -237,10 +237,14 @@ function median(values: readonly number[]): number {
 const bpmOf = (seconds: number) => Math.round(600 / seconds) / 10;
 
 /**
- * How long the click goes on past the last beat found (the band's last hit), over the last chord ringing: to the first
- * bar line at least this many bars later, so it doesn't stop dead on the hit.
+ * How long the click goes on past the last beat found (the band's last hit), over the last chord ringing, when no end
+ * of the song is marked right after it: to the first bar line at least this many bars later, so it doesn't stop dead on
+ * the hit.
  */
 const TAIL_BARS = 2;
+
+/** How far apart (BPM) the tempo can be over the song and still count as one tempo: it is shown without "about". */
+const EVEN_SPREAD = 0.5;
 
 // ---------------------------------------------------------------------------
 // The click plan: every click of the recording, the parts and their count-ins
@@ -305,6 +309,10 @@ export interface ClickPlan {
   one: number | null;
   /** How fast the click goes, mostly (BPM, one decimal), or null without beats. */
   bpm: number | null;
+  /** Whether it keeps one tempo all through (see EVEN_SPREAD); true with too few beats to tell. */
+  even: boolean;
+  /** The song's average tempo, first beat to the band's last hit (BPM, one decimal), or null without beats. */
+  average: number | null;
   /** The count-in into the first bar the click plays, for playing from the top; null with no click to count into. */
   intro: PlanIntro | null;
 }
@@ -332,11 +340,12 @@ export interface PlanInput {
 
 /**
  * Where the click goes. Each part's bars are counted from its mark, which is the "1" of its first bar: a mark on the
- * wrong beat (or an odd bar in the song) only puts its own part off. Before the first mark the bars are counted from
- * the "1" (set by hand, or guessed). A part with its click off, a free part and the end of the song have no click; a
- * part that has one gets a count-in on the beats that lead into it (a steady one at its own pace when there aren't
- * any: it starts the recording, or comes after a part with no click). Past the last beat found the click goes on a
- * little (see TAIL_BARS).
+ * wrong beat (or an odd bar in the song) only puts its own part off. With no part marked the bars are counted from the
+ * "1" (set by hand, or guessed); with one, there is no click before the first mark, only the count-in into it. A part
+ * with its click off, a free part and the end of the song have no click; a part that has one gets a count-in on the
+ * beats that lead into it (a steady one at its own pace when there aren't any: it starts the recording, or comes after
+ * a part with no click). Past the last beat found the click goes on to the
+ * end of the song's mark, or a little when there is none (see TAIL_BARS).
  */
 export function planClicks(input: PlanInput): ClickPlan {
   const { beats, data, meter, subdivision, duration } = input;
@@ -394,10 +403,11 @@ export function planClicks(input: PlanInput): ClickPlan {
     emitAt(t, nextBeat(i) - t, ((k % perBar) + perBar) % perBar, bar, part, end);
   };
 
-  // Before the first mark: bars counted from the "1".
+  // Before the first mark: bars counted from the "1". Only with no part marked (an end of the song alone isn't one): with
+  // a mark the click comes in with its count-in, so a beat found before it (a drummer's sticks) isn't counted in twice.
   const firstStart = starts.length ? starts[0] : Infinity;
   const oneIndex = n ? nearestBeat(beats, data.one ?? input.autoOne ?? beats[0]) : -1;
-  if (oneIndex >= 0) {
+  if (oneIndex >= 0 && (!marks.length || marks[0].kind === SONG_END)) {
     let firstK: number | null = null;
     for (let i = oneIndex % step; i < n && beats[i] < firstStart - EPS; i += step) {
       const k = (i - oneIndex) / step;
@@ -465,15 +475,17 @@ export function planClicks(input: PlanInput): ClickPlan {
   });
 
   // Past the last beat found (the band's last hit), the click goes on at the pace it ended at, over the last chord
-  // ringing, to the first bar line at least TAIL_BARS later. Only when the click plays that beat (not in a part with its
-  // click off, or after the end of the song), and only clicks: the parts count the beats found.
+  // ringing: up to the end of the song when it is marked right after, or else to the first bar line at least TAIL_BARS
+  // later. Only when the click plays that beat (not in a part with its click off, or after the end of the song), and only
+  // clicks: the parts count the beats found.
   if (data.tempo.kind === "found" && n) {
     let hit: PlanClick | null = null;
     for (const c of clicks) if (c.sub === 0 && (!hit || c.t > hit.t)) hit = c;
     if (hit && hit.t >= beats[Math.max(0, n - step)] - EPS) {
       const end = Math.min(hit.part >= 0 ? ends[hit.part] : firstStart, duration);
-      const count = TAIL_BARS * perBar + ((perBar - hit.beat) % perBar);
-      for (let j = 1; j < count; j++) {
+      const toEnd = endAt >= 0 && endAt === hit.part + 1 && endPace > 0;
+      const count = toEnd ? Infinity : TAIL_BARS * perBar + ((perBar - hit.beat) % perBar);
+      for (let j = 1; j < count && hit.t + j * endPace < end - EPS; j++) {
         emitAt(hit.t + j * endPace, endPace, (hit.beat + j) % perBar, hit.bar + Math.floor((hit.beat + j) / perBar), hit.part, end);
       }
     }
@@ -512,6 +524,14 @@ export function planClicks(input: PlanInput): ClickPlan {
   const stretch = Math.min(16, Math.floor((n - 1) / step));
   const paces: number[] = [];
   if (stretch > 0) for (let i = 0; i + stretch * step < n; i++) paces.push((beats[i + stretch * step] - beats[i]) / stretch);
+  // Whether it keeps one tempo: the paces, the fastest and slowest tenth left out, within EVEN_SPREAD BPM of each other (a
+  // song recorded to a click is within a few hundredths; a live band drifts by one to five).
+  const sorted = paces.map((p) => 60 / p).sort((x, y) => x - y);
+  const even = sorted.length < 2 || sorted[Math.floor(0.9 * (sorted.length - 1))] - sorted[Math.floor(0.1 * (sorted.length - 1))] <= EVEN_SPREAD;
+  // The song's average: the counted beats from the first to the one before the band's last hit, over the time between.
+  const counted = Math.floor((n - 1) / step);
+  const lastCounted = counted > 2 ? counted - 1 : counted;
+  const average = lastCounted > 0 ? bpmOf((beats[lastCounted * step] - beats[0]) / lastCounted) : null;
   return {
     beats,
     step,
@@ -521,6 +541,8 @@ export function planClicks(input: PlanInput): ClickPlan {
     starts,
     one: oneIndex >= 0 ? beats[oneIndex] : null,
     bpm: paces.length ? bpmOf(median(paces)) : null,
+    even,
+    average,
     intro,
   };
 }
