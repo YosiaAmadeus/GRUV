@@ -83,14 +83,19 @@ interface PracticeState extends PracticeValues {
   setSpoken: (spoken: boolean) => void;
   /** Change the song's practice data (marks, the click's fixes). It is saved a moment later. */
   edit: (change: (data: PracticeData) => PracticeData) => void;
-  /** A new mark where the recording is (on the beat a tap there meant). */
-  tapMark: () => void;
-  /** Bar 1 of the chart is where the recording is: mark every part of the chart from there. */
-  tapBarOne: () => void;
+  /**
+   * Where the recording is right now, as it is heard: a tap's place is taken when the finger lands, and the tap acts
+   * when it is let go (a touch that turns into a scroll is no tap).
+   */
+  position: () => number;
+  /** A new mark where the recording is, or was at `at` (on the beat a tap there meant). */
+  tapMark: (at?: number) => void;
+  /** Bar 1 of the chart is where the recording is (or was at `at`): mark every part of the chart from there. */
+  tapBarOne: (at?: number) => void;
   /** Mark the chart's parts again, from the first mark. */
   markFromChart: () => void;
-  /** The beat where the recording is, is a "1". */
-  tapOne: () => void;
+  /** The beat where the recording is (or was at `at`), is a "1". */
+  tapOne: (at?: number) => void;
   /** A mark one beat earlier or later; returns its new time, or null when it couldn't move. */
   stepMark: (index: number, by: 1 | -1) => number | null;
   /** A mark moved to the beat where the recording is; returns its new time, or null. */
@@ -193,6 +198,20 @@ function saveNow() {
 }
 
 const player = () => getPractice();
+
+/**
+ * Play from `pos` (seconds) the way Play does there. Right on a mark: from its count-in. From the start of the count-in
+ * into the first bar the click plays up to that bar (the top, when the count-in starts before the recording does):
+ * counted in from its start, so it is heard whole. Anywhere else: on from there with no count-in (from further back the
+ * recording plays up to the count-in and it comes in then, see PlanIntro.leadIn).
+ */
+function startFrom(plan: ClickPlan | null, pos: number): boolean {
+  const atMark = plan ? plan.starts.findIndex((t, i) => Math.abs(t - pos) < 0.01 && !plan.parts[i].silent) : -1;
+  if (atMark >= 0) return player().playMark(atMark);
+  const intro = plan?.intro;
+  if (intro && pos >= Math.max(0, intro.countIn[0].t) - 0.05 && pos < intro.to - 0.01) return player().playIntro();
+  return player().play(pos);
+}
 
 export const usePractice = create<PracticeState>()(
   persist(
@@ -391,27 +410,19 @@ export const usePractice = create<PracticeState>()(
           const plan = get().plan;
           const marks = track ? practiceDataOf(track, s.draft).marks : [];
           const range = s.loop !== null && plan ? partRange(plan, marks, s.loop) : null;
-          // A part starts from its count-in: a loop the recording doesn't stand in yet, or the recording stopped right on a mark.
-          const atMark = plan ? plan.starts.findIndex((t, i) => Math.abs(t - s.pausedAt) < 0.01 && !plan.parts[i].silent) : -1;
-          // Right where the count-in into the first bar starts (the top, when it starts before the recording does): counted
-          // in from there. From further back, the recording plays up to it and it comes in then (see PlanIntro.leadIn).
-          const intro = plan?.intro;
-          const fromTop = !!intro && Math.abs(s.pausedAt - Math.max(0, intro.countIn[0].t)) <= 0.05;
-          const started =
-            range && (s.pausedAt < range.from || s.pausedAt >= range.to)
-              ? player().playMark(s.loop!)
-              : atMark >= 0
-                ? player().playMark(atMark)
-                : fromTop
-                  ? player().playIntro()
-                  : player().play(s.pausedAt);
+          // A part starts from its count-in: a loop the recording doesn't stand in yet.
+          const started = range && (s.pausedAt < range.from || s.pausedAt >= range.to) ? player().playMark(s.loop!) : startFrom(plan, s.pausedAt);
           if (!started) toast.error("Audio isn't available in this browser.");
         },
         pause: () => player().pause(),
         toggle: () => (get().playing ? get().pause() : get().play()),
         seek: (seconds) => {
-          player().seek(seconds);
-          if (!get().playing) set({ pausedAt: player().position() });
+          // While playing, a move starts from there as Play does (counted in, at the top or on a mark).
+          if (get().playing) startFrom(get().plan, Math.min(Math.max(0, seconds), player().duration));
+          else {
+            player().seek(seconds);
+            set({ pausedAt: player().position() });
+          }
         },
         playMark: (index) => {
           const s = get();
@@ -459,22 +470,23 @@ export const usePractice = create<PracticeState>()(
           saveTimer = window.setTimeout(saveNow, SAVE_AFTER_MS);
         },
 
-        tapMark: () => {
+        position: () => player().position(),
+        tapMark: (at) => {
           const c = current();
-          if (c) apply(markAtTap(c.data.marks, c.plan, player().position()), (marks) => get().edit((d) => ({ ...d, marks })));
+          if (c) apply(markAtTap(c.data.marks, c.plan, at ?? player().position()), (marks) => get().edit((d) => ({ ...d, marks })));
         },
-        tapBarOne: () => {
+        tapBarOne: (at) => {
           const c = current();
-          if (c) apply(chartFrom(sourceFor(c.track), c.data, c.track.sections ?? [], player().position()), (data) => get().edit(() => data));
+          if (c) apply(chartFrom(sourceFor(c.track), c.data, c.track.sections ?? [], at ?? player().position()), (data) => get().edit(() => data));
         },
         markFromChart: () => {
           const c = current();
           if (c) apply(chartFrom(sourceFor(c.track), c.data, c.track.sections ?? [], c.plan.starts[0] ?? 0, true), (data) => get().edit(() => data));
         },
-        tapOne: () => {
+        tapOne: (at) => {
           const c = current();
           if (!c) return;
-          apply(oneAtTap(sourceFor(c.track), c.data, player().position()), (data) => {
+          apply(oneAtTap(sourceFor(c.track), c.data, at ?? player().position()), (data) => {
             if (data === c.data) toast.info("That beat is a 1 already.");
             else get().edit(() => data);
           });

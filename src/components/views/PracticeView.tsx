@@ -297,23 +297,45 @@ function SeekBar({ plan, marks, duration }: { plan: ClickPlan; marks: readonly P
 }
 
 /**
+ * The handlers of a button that acts on the place in the recording: the place is taken when the finger lands (where the
+ * tap was meant), and it acts once the finger is let go, as a tap. A touch that turns into a scroll is no tap, so it
+ * doesn't act; nor does one that lands on the button on its way up or down the page.
+ */
+function useTapAt(act: (at: number) => void) {
+  const at = useRef<number | null>(null);
+  return {
+    onPointerDown: () => {
+      at.current = practice().position();
+    },
+    onPointerCancel: () => {
+      at.current = null;
+    },
+    // Also the keyboard's Enter and Space, which press a button with no finger (the place is where it is then).
+    onClick: () => {
+      const t = at.current ?? practice().position();
+      at.current = null;
+      act(t);
+    },
+  };
+}
+
+/**
  * The button that marks the recording where it is: bar 1 of the chart (which marks every part from there), or a new
- * mark. It acts on press, so the mark lands where the finger did; GRUV puts it on the beat that was meant.
+ * mark. The mark lands where the finger did (see useTapAt); GRUV puts it on the beat that was meant.
  */
 function MarkButton({ track, data, plan }: { track: Track; data: PracticeData; plan: ClickPlan }) {
   const beat = usePractice((s) => s.beat.status);
   const chart = hasChart(track) && !data.marks.length;
   const waiting = chart && beat === "working" && plan.beats.length < 2;
   const barOne = chart && plan.beats.length >= 2;
-  const act = () => (barOne ? practice().tapBarOne() : practice().tapMark());
+  const tap = useTapAt((at) => (barOne ? practice().tapBarOne(at) : practice().tapMark(at)));
   return (
     <Button
       variant="active"
       size="touch"
       className="w-full min-w-0"
       disabled={waiting}
-      onPointerDown={waiting ? undefined : act}
-      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && !e.repeat && !waiting && act()}
+      {...tap}
     >
       {waiting ? <LoaderCircle className="animate-spin" /> : barOne ? <Flag /> : <MapPin />}
       <span className="truncate">{waiting ? "Finding the beat…" : barOne ? "Bar 1 is here" : "Mark a part here"}</span>
@@ -454,7 +476,7 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
   const scale = data.tempo.kind === "found" ? data.tempo.scale : 1;
   const hasBeats = plan.beats.length >= 2;
   const setScale = (s: 1 | 2 | 0.5) => practice().setScale(scale === s ? 1 : s);
-  const tapOne = () => practice().tapOne();
+  const tapOne = useTapAt((at) => practice().tapOne(at));
   // One tempo all through is shown as it is; a tempo that moves, as the song's average.
   const shown = plan.even ? plan.bpm : (plan.average ?? plan.bpm);
 
@@ -545,8 +567,7 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
                 variant="active"
                 className="min-w-0"
                 aria-describedby="this-is-1-help"
-                onPointerDown={tapOne}
-                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && !e.repeat && tapOne()}
+                {...tapOne}
               >
                 <Flag /> This is 1
               </Button>
@@ -808,6 +829,7 @@ function PartsPanel({ track, data, plan, labels }: { track: Track; data: Practic
   const [editing, setEditing] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<"clear" | "refill" | null>(null);
   const [makingChart, setMakingChart] = useState(false);
+  const tapMark = useTapAt((at) => practice().tapMark(at));
   const chart = hasChart(track);
   const hasBeats = plan.beats.length >= 2;
   const named = data.marks.some((m) => m.kind !== UNNAMED && m.kind !== SONG_END);
@@ -847,7 +869,7 @@ function PartsPanel({ track, data, plan, labels }: { track: Track; data: Practic
         <div className="flex flex-wrap gap-2">
           {/* The big button marks bar 1 of the chart until there are marks: this one marks a single part instead. */}
           {chart && !data.marks.length && hasBeats && (
-            <Button variant="surface" size="sm" onPointerDown={() => practice().tapMark()}>
+            <Button variant="surface" size="sm" {...tapMark}>
               <Plus /> Mark here
             </Button>
           )}
