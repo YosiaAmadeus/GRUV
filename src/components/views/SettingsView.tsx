@@ -5,6 +5,7 @@ import { signIn, signOut } from "next-auth/react";
 import { Check, Download, LoaderCircle, LogIn, LogOut, Square, Volume2 } from "lucide-react";
 import { getMyAccount } from "@/actions/account";
 import { UserAvatar } from "@/components/app/AccountButton";
+import { ChromeHint } from "@/components/app/InstallPrompt";
 import { PageHeader } from "@/components/app/PageBits";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
@@ -28,7 +29,7 @@ import {
   subdivisionsFor,
   type Subdivision,
 } from "@/lib/music";
-import { isIosDevice, isStandalone, noopSubscribe, subscribeDisplayMode } from "@/lib/installEnv";
+import { isAndroidShortcutBrowser, isIosDevice, isStandalone, noopSubscribe, subscribeDisplayMode } from "@/lib/installEnv";
 import { useInstall } from "@/lib/store/install";
 import { useSettings } from "@/lib/store/settings";
 import { toast } from "@/lib/store/toast";
@@ -230,6 +231,7 @@ function InstallRow() {
   const install = useInstall((s) => s.install);
   const standalone = useSyncExternalStore(subscribeDisplayMode, isStandalone, () => false);
   const ios = useSyncExternalStore(noopSubscribe, isIosDevice, () => false);
+  const shortcutBrowser = useSyncExternalStore(noopSubscribe, isAndroidShortcutBrowser, () => false);
 
   if (standalone || installedNow) {
     return (
@@ -247,15 +249,25 @@ function InstallRow() {
     toast.info(
       ios
         ? "Tap Share, then Add to Home Screen."
-        : "If GRUV is already installed, open it from your apps. Otherwise use your browser's menu and choose Install app.",
+        : shortcutBrowser
+          ? "Use this browser's menu and choose Add to Home screen, or install GRUV from Chrome for the full app."
+          : "If GRUV is already installed, open it from your apps. Otherwise use your browser's menu and choose Install app.",
     );
   };
+  // One block, so the Section's divider doesn't split the row from its hint.
   return (
-    <Row id="install-app" title="Install app" description="Add GRUV to your device for a full-screen app without the browser bar.">
-      <Button id="install-app" onClick={onInstall}>
-        <Download /> Install
-      </Button>
-    </Row>
+    <div>
+      <Row id="install-app" title="Install app" description="Add GRUV to your device for a full-screen app without the browser bar.">
+        <Button id="install-app" onClick={onInstall}>
+          <Download /> Install
+        </Button>
+      </Row>
+      {shortcutBrowser && (
+        <div className="pb-4">
+          <ChromeHint />
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -24,7 +24,15 @@
   --sidebar: oklch(15% 0.005 225);
   --sidebar-accent: oklch(22% 0.007 230);
   --sidebar-border: oklch(100% 0 0 / 0.08);
-  color-scheme: dark;
+  /* "only" tells browsers with a forced dark mode not to recolor the page: its greys would turn black. */
+  color-scheme: only dark;
+}
+
+/* Some dark mode filters (Samsung Internet) look for this query to tell that a site already has a dark theme. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: only dark;
+  }
 }
 
 @theme inline {

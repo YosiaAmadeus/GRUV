@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Download } from "lucide-react";
-import { Button } from "@/components/ui/Button";
+import { Download, ExternalLink } from "lucide-react";
+import { Button, buttonClass } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { isIosDevice, isStandalone, noopSubscribe, subscribeDisplayMode } from "@/lib/installEnv";
+import { isAndroidShortcutBrowser, isIosDevice, isStandalone, noopSubscribe, openInChromeUrl, subscribeDisplayMode } from "@/lib/installEnv";
 import { useInstall } from "@/lib/store/install";
 import { usePlayer } from "@/lib/store/player";
 import { useUi } from "@/lib/store/ui";
@@ -26,6 +26,22 @@ const markSeen = () => {
   }
 };
 
+/** On Samsung Internet or Firefox for Android: install from Chrome instead, for the full app. */
+export function ChromeHint() {
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface-2 px-4 py-3 text-sm">
+      <p>
+        For the best app on Android, install GRUV from <span className="font-semibold">Chrome</span>: open this page in Chrome, tap{" "}
+        <span className="font-semibold">⋮</span>, then <span className="font-semibold">Install app</span>. This browser adds a plain shortcut instead,
+        and it may darken GRUV&apos;s colors.
+      </p>
+      <a href={openInChromeUrl()} className={buttonClass("surface", "default", "self-start")}>
+        <ExternalLink /> Open in Chrome
+      </a>
+    </div>
+  );
+}
+
 /**
  * Our own "Install GRUV" offer, shown once each time the site is opened in a browser tab.
  * Never inside the installed app, never while playing or on stage. Settings keeps an Install row for later.
@@ -36,11 +52,12 @@ export function InstallPrompt() {
   const install = useInstall((s) => s.install);
   const standalone = useSyncExternalStore(subscribeDisplayMode, isStandalone, () => true);
   const ios = useSyncExternalStore(noopSubscribe, isIosDevice, () => false);
+  const shortcutBrowser = useSyncExternalStore(noopSubscribe, isAndroidShortcutBrowser, () => false);
   const playing = usePlayer((s) => s.playing);
   const stage = useUi((s) => s.stage);
   const [open, setOpen] = useState(false);
 
-  const canOffer = !standalone && !installedNow && (!!promptEvent || ios);
+  const canOffer = !standalone && !installedNow && (!!promptEvent || ios || shortcutBrowser);
 
   useEffect(() => {
     if (!canOffer || playing || stage || hasSeen()) return;
@@ -63,7 +80,9 @@ export function InstallPrompt() {
       description="Add GRUV to your device to open it like an app: full screen, no browser bar, and quick to launch."
     >
       <div className="flex flex-col gap-4">
-        {promptEvent ? null : (
+        {shortcutBrowser ? (
+          <ChromeHint />
+        ) : promptEvent ? null : (
           <p className="rounded-xl border border-border bg-surface-2 px-4 py-3 text-sm">
             On iPhone and iPad: tap <span className="font-semibold">Share</span>, then <span className="font-semibold">Add to Home Screen</span>.
           </p>

@@ -13,6 +13,8 @@ const jetbrainsMono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jet
 
 export const viewport: Viewport = {
   themeColor: "#0b0e0e",
+  // GRUV is dark only. Saying so in a meta tag keeps browser "dark mode" filters (Samsung Internet) from darkening it again.
+  colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
