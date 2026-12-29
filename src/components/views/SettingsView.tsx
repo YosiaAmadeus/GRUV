@@ -12,11 +12,13 @@ import { Select } from "@/components/ui/Select";
 import { Switch } from "@/components/ui/Switch";
 import { getEngine } from "@/lib/audio/engine";
 import {
+  COUNT_IN_BARS,
   MAX_BPM,
   MIN_BPM,
   TIME_SIGNATURES,
   bpmTyping,
   clampBpm,
+  isCountInBars,
   coerceSubdivision,
   formatBpm,
   parseBpm,
@@ -108,6 +110,41 @@ function useCountInPreview() {
   );
   return { playing, start, stop };
 }
+
+/** What GRUV does, for Settings → About: only what is built. */
+const ABOUT: { title: string; points: string[] }[] = [
+  {
+    title: "Setlists",
+    points: [
+      "Each song has its own tempo (decimals too, like 72.5) and time signature.",
+      "When a song's chart ends, the metronome moves on to the next song in the set.",
+      "Copy a song to another setlist, with its chart and notes.",
+    ],
+  },
+  {
+    title: "Charts and cues",
+    points: [
+      "Lay a song out in sections like Verse and Chorus, with a dynamic like All In, and pin a note to any bar.",
+      "A voice counts you in (1 to 4 bars), naming the first section, and calls each next section two bars ahead: “Verse 2A, all in”.",
+    ],
+  },
+  {
+    title: "On stage",
+    points: [
+      "The stage view shows where you are in the song and the note for the bar.",
+      "The Back button takes two presses to leave GRUV, and does nothing while the metronome plays. The song that is playing can't be changed until you stop it.",
+    ],
+  },
+  {
+    title: "Practice",
+    points: [
+      "Add a song's recording: GRUV finds the beat on your device (nothing is uploaded), and the click follows the band, even as it speeds up or slows down.",
+      "Click not right? Use half or double speed, This is 1, Half a beat or Timing, or a steady tempo. Tap This is 1 in a quiet intro to start the click there.",
+      "Mark the parts to jump to or loop, each counted in with its name. The marks can become the song's chart.",
+      "The recording stays on the device you added it on. The marks and fixes are saved with the song.",
+    ],
+  },
+];
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -296,19 +333,23 @@ export function SettingsView() {
         <Row
           id="count-bars"
           title="Count-in length"
-          description="How many bars the cue takes before the click starts, and before each section of a chart. The count-in opens with the first section of the song's chart, like “Verse 1, all in”; in one bar, the count takes the beats left after it. With no chart, two bars open with “Intro” and one bar just counts."
+          description="How many bars the count-in takes before the click starts. It opens with “Intro”, or with the first section of the song's chart, like “Verse 1, all in”; one bar just counts. A cue before each next section takes two bars at most."
         >
           <Select
             id="count-bars"
             className="h-11"
             value={s.countInBars}
             onChange={(e) => {
-              s.update({ countInBars: Number(e.target.value) === 1 ? 1 : 2 });
+              const bars = Number(e.target.value);
+              s.update({ countInBars: isCountInBars(bars) ? bars : 2 });
               if (preview.playing) preview.start(s.defaultCountIn); // hear the new length straight away
             }}
           >
-            <option value={1}>1 bar</option>
-            <option value={2}>2 bars</option>
+            {COUNT_IN_BARS.map((n) => (
+              <option key={n} value={n}>
+                {n} bar{n === 1 ? "" : "s"}
+              </option>
+            ))}
           </Select>
         </Row>
       </Section>
@@ -353,27 +394,17 @@ export function SettingsView() {
             <p className="text-xs text-muted-foreground">Version {process.env.NEXT_PUBLIC_APP_VERSION}</p>
           </div>
           <p className="text-sm font-semibold">Stage-Ready Chart Sequencer</p>
-          <p className="text-sm text-muted-foreground">
-            GRUV is a chart sequencer with a built-in metronome, made for drummers. Line up your songs in a setlist, give each its own tempo (decimals too, like 72.5) and time signature, and let the metronome follow the set from song to song, so you can focus on playing instead of tapping your phone. A song you play again can be copied to another setlist, chart and notes included. Lay out each song as sections like Verse and Chorus, give a section a dynamic like All In or Build Up, and pin a note to any bar, like &ldquo;Drum fill&rdquo;. The stage shows where you are and the note when the song gets there. With the count-in cue on, the count-in opens with the first section of the chart, so a song that starts with a verse is counted in with &ldquo;Verse&rdquo;, in two bars or in one. After that the metronome says each next section and its dynamic (&ldquo;Verse 2A, all in&rdquo;) two bars before it, then counts you in, and when a chart ends it can move straight on to the next song. The phone&apos;s Back button won&apos;t close GRUV by accident: it takes two presses, and while the metronome plays it won&apos;t close GRUV at all. The song that is playing, its chart included, can&apos;t be changed until you stop it.
-          </p>
-          <p className="text-sm text-muted-foreground">
-            The Practice page plays a song&apos;s recording with the click on top. Add a recording and GRUV finds its beat right on your device
-            (nothing is uploaded), and the click follows it. The tempo is read a few bars at a time, so hits, pushes, fills and loud or quiet parts don&apos;t move it, and loud
-            offbeats (like an open hi-hat on every &ldquo;and&rdquo;) don&apos;t pull the click off the beat. When a live band speeds up or slows down, so does the click, right into a
-            last chord that slows down; a song recorded to a click gets a perfectly even one, and a part with no beat keeps the tempo around it. The click starts where the
-            beat does, so an intro played freely gets none. The band&apos;s last hit gets a click, even one pushed a little early, and the click goes on over the last chord, so it
-            doesn&apos;t stop dead: up to the End of song mark when there is one, or else for two more bars. The tempo comes from the recording itself, not
-            from the song&apos;s settings, and it is offered for the song: as it is when the recording keeps one tempo, or as its average when it moves. If the click runs at
-            double or half the speed, or the accent falls on the wrong beat, a tap puts it right, or you can play against a steady tempo instead.
-            Mark the parts you want to work on, from the song&apos;s chart or by tapping as you listen, and each mark lands on the beat (on the bar line, when a tap comes a beat off it; a part that
-            doesn&apos;t come out in whole bars is shown, so a mark that is a beat off is easy to find). The
-            marks can then become the song&apos;s chart for the Play page, each part as many bars as were counted along the recording. Play from
-            the top or jump to a part, counted in (with its name) in time with the recording, or loop it; once a part is marked, the click comes in with
-            the count-in into the first one, never before it. As the song plays on, each part&apos;s
-            name and dynamic is said before it, as on the Play page. Turn the click off in a part that has no beat (the
-            part after it is counted in, so the click never comes in unannounced). The recording stays on the device you added it on; the
-            marks and the click&apos;s fixes are saved with the song. A song deleted on another device has its recording cleared here too.
-          </p>
+          <p className="text-sm text-muted-foreground">A metronome and chart sequencer for drummers who play live sets.</p>
+          {ABOUT.map((group) => (
+            <div key={group.title} className="pt-2">
+              <p className="text-sm font-semibold">{group.title}</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+                {group.points.map((point) => (
+                  <li key={point}>{point}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
           <p className="text-xs text-muted-foreground">Made by Yosia Amadeus.</p>
         </div>
       </Section>

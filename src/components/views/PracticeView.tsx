@@ -506,14 +506,9 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
         <span className="whitespace-nowrap">(the song is set to {formatBpm(track.bpm)})</span>
       </>
     );
-  // The song's tempo was only a guess: offer what the recording goes at (whole when it is that close to whole).
-  const found = !steady && scale === 1 && hasBeats && shown !== null ? (Math.abs(shown - Math.round(shown)) <= 0.15 ? Math.round(shown) : shown) : null;
-  const suggest = found !== null && isValidBpm(found) && Math.abs(found - track.bpm) >= 0.5 ? found : null;
-  async function useFound() {
-    if (suggest === null) return;
-    const { timeSignature, beatUnit, subdivision, countIn } = track;
-    await useLibrary.getState().updateTrackSettings(track.id, { bpm: suggest, timeSignature, beatUnit, subdivision, countIn });
-  }
+  // The song's tempo was only a guess: offer what the click goes at, at any speed, as it was found (100.03 too).
+  const suggest = !steady && hasBeats && shown !== null && isValidBpm(shown) && Math.abs(shown - track.bpm) >= 0.01 ? shown : null;
+  const offbeat = !steady && data.offbeat;
 
   return (
     <section className="panel flex flex-col gap-3 p-4" aria-labelledby="click-title">
@@ -537,7 +532,7 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
             The recording goes at {plan.even ? "" : "about "}
             {formatBpm(suggest)} BPM{plan.even ? "" : " on average"}. Set the song to that, for the Play page too?
           </span>
-          <Button variant="active" size="sm" onClick={useFound}>
+          <Button variant="active" size="sm" onClick={() => void practice().setSongBpm(suggest)}>
             Use {formatBpm(suggest)} BPM
           </Button>
         </div>
@@ -587,7 +582,8 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
               ) : (
                 <>
                   Accent on the wrong beat? While it plays, tap this on any &ldquo;1&rdquo;. Inside a part, that part&apos;s mark moves to fit,
-                  which fixes a part in yellow. It doesn&apos;t add a mark.
+                  which fixes a part in yellow. Tapped before the click starts (a quiet intro), the click starts there, with its count-in. It
+                  doesn&apos;t add a mark.
                 </>
               )}
             </p>
@@ -604,6 +600,11 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
                 +10 ms
               </Button>
             </div>
+            {!steady && (
+              <Button variant={offbeat ? "active" : "surface"} size="sm" aria-pressed={offbeat} onClick={() => practice().setOffbeat(!offbeat)}>
+                Half a beat
+              </Button>
+            )}
           </div>
         </>
       )}
@@ -611,7 +612,8 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
       {!steady && (
         <p className="text-xs text-muted-foreground">
           If the click runs at twice the song&apos;s speed (or half), use the speed buttons. If every click sits a little early or late, move them with
-          Timing.
+          Timing. If it sits right between the beats (on the &ldquo;and&rdquo;: Double speed sounds right but normal speed doesn&apos;t), turn on Half
+          a beat.
         </p>
       )}
     </section>
@@ -1012,8 +1014,8 @@ function MixPanel() {
         <label htmlFor="practice-spoken" className="text-sm">
           <span className="block font-semibold">Spoken cues</span>
           <span className="text-xs text-muted-foreground">
-            Says each part&apos;s name and dynamic, then counts in, before it: after a jump, and as the song plays on into it. It takes {countInBars}{" "}
-            bar{countInBars === 1 ? "" : "s"} (set in Settings).
+            Says each part&apos;s name and dynamic, then counts in, before it: after a jump, in {countInBars} bar{countInBars === 1 ? "" : "s"} (set in
+            Settings), and as the song plays on into it, in {Math.min(2, countInBars)}.
           </span>
         </label>
         <Switch id="practice-spoken" checked={spoken} onCheckedChange={(v) => practice().setSpoken(v)} />

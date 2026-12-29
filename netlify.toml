@@ -1,0 +1,11 @@
+[[redirects]]
+  from = "https://gruv.my.id/*"
+  to = "https://gruv.web.id/:splat"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "https://www.gruv.my.id/*"
+  to = "https://gruv.web.id/:splat"
+  status = 301
+  force = true

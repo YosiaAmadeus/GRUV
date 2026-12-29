@@ -28,24 +28,33 @@ export interface PracticeMark {
 export type TempoScale = 1 | 2 | 0.5;
 
 export type PracticeTempo =
-  /** The beats found in the recording: they follow a band that speeds up or drags. */
-  | { kind: "found"; scale: TempoScale }
+  /**
+   * The beats found in the recording: they follow a band that speeds up or drags. `findAt` is the BPM they are looked for
+   * at instead of the song's, kept when the song's BPM was set from the click at double or half speed: the song's BPM
+   * picks half or double the tempo found, and the beats have to stay the ones that were found.
+   */
+  | { kind: "found"; scale: TempoScale; findAt?: number }
   /** A steady tempo, for a recording whose beat can't be found (no drums, a free song). */
   | { kind: "steady"; bpm: number };
 
 export interface PracticeData {
   tempo: PracticeTempo;
-  /** Where a "1" is (seconds) when it was set by hand; null = the one guessed from the recording. Counts the bars before the first mark. */
+  /**
+   * Where a "1" is (seconds) when it was set by hand; null = the one guessed from the recording. Counts the bars before the
+   * first mark. Before the first beat found (a quiet intro), the beats go back to it (see clickBeats).
+   */
   one: number | null;
   /** Seconds the whole click is moved by (+ later, − earlier), when the beats found sit a little off the band. */
   shift: number;
+  /** The click goes halfway between the beats found: they were found on the "and" (as strong as the beat in some songs). */
+  offbeat: boolean;
   /** In order of time. */
   marks: PracticeMark[];
   /** The recording the marks were set on, so another recording of the song can be told apart. */
   file: { name: string; duration: number } | null;
 }
 
-export const EMPTY_PRACTICE: PracticeData = { tempo: { kind: "found", scale: 1 }, one: null, shift: 0, marks: [], file: null };
+export const EMPTY_PRACTICE: PracticeData = { tempo: { kind: "found", scale: 1 }, one: null, shift: 0, offbeat: false, marks: [], file: null };
 
 export const PRACTICE_LIMITS = { marks: 60, maxSeconds: 60 * 60, fileName: 120, shift: 0.2 } as const;
 
@@ -74,7 +83,9 @@ function parseTempo(raw: unknown): PracticeTempo | null {
   const t = raw as Record<string, unknown>;
   if (t.kind === "found") {
     const scale = t.scale ?? 1;
-    return scale === 1 || scale === 2 || scale === 0.5 ? { kind: "found", scale } : null;
+    if (!(scale === 1 || scale === 2 || scale === 0.5)) return null;
+    if (t.findAt == null) return { kind: "found", scale };
+    return isValidBpm(t.findAt) ? { kind: "found", scale, findAt: t.findAt } : null;
   }
   if (t.kind === "steady") return isValidBpm(t.bpm) ? { kind: "steady", bpm: t.bpm } : null;
   return null;
@@ -93,6 +104,8 @@ export function parsePractice(raw: unknown): Parsed<PracticeData> {
   if (one !== null && !isTime(one)) return { ok: false, error: "Invalid first beat." };
   const shift = r.shift ?? 0;
   if (typeof shift !== "number" || !Number.isFinite(shift) || Math.abs(shift) > PRACTICE_LIMITS.shift + 1e-9) return { ok: false, error: "Invalid click shift." };
+  const offbeat = r.offbeat ?? false;
+  if (typeof offbeat !== "boolean") return { ok: false, error: "Invalid half-beat setting." };
   if (!Array.isArray(r.marks)) return { ok: false, error: "Invalid marks." };
   if (r.marks.length > PRACTICE_LIMITS.marks) return { ok: false, error: `A recording can have up to ${PRACTICE_LIMITS.marks} marks.` };
   const marks: PracticeMark[] = [];
@@ -122,7 +135,7 @@ export function parsePractice(raw: unknown): Parsed<PracticeData> {
     }
     file = { name, duration: roundTime(duration) };
   }
-  return { ok: true, value: { tempo, one: one === null ? null : roundTime(one), shift: roundTime(shift), marks, file } };
+  return { ok: true, value: { tempo, one: one === null ? null : roundTime(one), shift: roundTime(shift), offbeat, marks, file } };
 }
 
 /** The practice data saved with a song, or none when there isn't any (or it can't be read). */
@@ -162,8 +175,39 @@ export function stepOf(data: PracticeData): 1 | 2 {
 }
 
 /**
- * The beats the click can go on (seconds, in order): those found in the recording (with one between each two at double
- * speed; half speed counts every other one, see stepOf), or a steady tempo's from its "1", all moved by the shift.
+ * Where the click is set to start before the first beat found (in a quiet intro the finder leaves out, a guitar or keys
+ * alone): the first part's mark, or with no part marked, a "1" tapped there. Null when there is neither.
+ */
+function startSet(data: PracticeData): number | null {
+  if (data.marks.length && data.marks[0].kind !== SONG_END) return data.marks[0].t;
+  return data.one;
+}
+
+/** How far apart the first beats come (the middle of up to eight gaps): the pace the beats go back at, before them. */
+function firstPace(beats: readonly number[]): number {
+  const gaps: number[] = [];
+  for (let i = 1; i < beats.length && gaps.length < 8; i++) gaps.push(beats[i] - beats[i - 1]);
+  return gaps.length ? median(gaps) : 0;
+}
+
+/**
+ * The beat at `t` before the first one (going back from it at the pace the first ones come at), when `t` is more than
+ * half a beat before it; else null. Never before the recording starts.
+ */
+export function beatBefore(beats: readonly number[], t: number): number | null {
+  const pace = firstPace(beats);
+  if (!(pace > 0) || t >= beats[0] - pace / 2) return null;
+  let k = Math.round((beats[0] - t) / pace);
+  while (k > 1 && beats[0] - k * pace < -0.001) k--;
+  const at = beats[0] - k * pace;
+  return k >= 1 && at >= -0.001 ? Math.max(0, at) : null;
+}
+
+/**
+ * The beats the click can go on (seconds, in order): those found in the recording (or halfway between them, see
+ * `offbeat`; with one between each two at double speed; half speed counts every other one, see stepOf), or a steady
+ * tempo's from its "1", all moved by the shift. When the click is set to start before the first beat found (startSet),
+ * the beats go back to there at the pace of the first ones: a song recorded to a click keeps its grid all through.
  */
 export function clickBeats(found: readonly number[] | null, data: PracticeData, duration: number): number[] {
   const out: number[] = [];
@@ -176,9 +220,19 @@ export function clickBeats(found: readonly number[] | null, data: PracticeData, 
     return out;
   }
   if (!found || found.length < 2) return out;
-  for (let i = 0; i < found.length; i++) {
-    out.push(found[i] + data.shift);
-    if (data.tempo.scale === 2 && i + 1 < found.length) out.push((found[i] + found[i + 1]) / 2 + data.shift);
+  const base = data.offbeat ? found.slice(1).map((t, i) => (found[i] + t) / 2) : found;
+  for (let i = 0; i < base.length; i++) {
+    out.push(base[i] + data.shift);
+    if (data.tempo.scale === 2 && i + 1 < base.length) out.push((base[i] + base[i + 1]) / 2 + data.shift);
+  }
+  const from = startSet(data);
+  const pace = firstPace(out);
+  if (from !== null && out.length >= 2 && pace > 0 && from < out[0] - pace / 2) {
+    // Back to a beat at or a little before where it is set (it was put on one of these beats, see beatBefore).
+    const k = Math.ceil((out[0] - from) / pace - 0.01);
+    const lead: number[] = [];
+    for (let j = k; j >= 1; j--) if (out[0] - j * pace >= -0.001) lead.push(Math.max(0, out[0] - j * pace));
+    return [...lead, ...out];
   }
   return out;
 }
@@ -221,10 +275,16 @@ function tapLag(beats: readonly number[], t: number): number {
   return Math.min(TAP_LAG, Number.isFinite(gap) ? 0.2 * gap : TAP_LAG);
 }
 
-/** Where a tap at `t` (while the recording plays) lands: on the beat it meant, or at `t` itself where there are no beats. */
+/**
+ * Where a tap at `t` (while the recording plays) lands: on the beat it meant (before the first beat found, on one going
+ * back from it, see beatBefore), or at `t` itself where there are no beats.
+ */
 export function snapTap(beats: readonly number[], t: number): number {
-  const i = beatAt(beats, t - tapLag(beats, t));
-  return roundTime(i >= 0 ? beats[i] : Math.max(0, t));
+  const heard = t - tapLag(beats, t);
+  const i = beatAt(beats, heard);
+  if (i >= 0) return roundTime(beats[i]);
+  const before = beats.length >= 2 ? beatBefore(beats, heard) : null;
+  return roundTime(before ?? Math.max(0, t));
 }
 
 function median(values: readonly number[]): number {
@@ -233,8 +293,14 @@ function median(values: readonly number[]): number {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
-/** BPM to one decimal from the time between beats. */
-const bpmOf = (seconds: number) => Math.round(600 / seconds) / 10;
+/** How close to a whole BPM the tempo found is taken as that (a hundredth or so is how close it can be found). */
+const WHOLE_BPM = 0.015;
+
+/** BPM to two decimals (as a tempo can be set) from the time between beats; a whole one when it is that close to it. */
+function bpmOf(seconds: number): number {
+  const bpm = 60 / seconds;
+  return Math.abs(bpm - Math.round(bpm)) < WHOLE_BPM ? Math.round(bpm) : Math.round(bpm * 100) / 100;
+}
 
 /**
  * How long the click goes on past the last beat found (the band's last hit), over the last chord ringing, when no end
@@ -271,6 +337,15 @@ export interface CountInClick {
   beat: number;
   sub: number;
   slot: number;
+}
+
+/**
+ * The last `bars` bars of a count-in, counted from 1 again: the cue said as the recording plays on into a part is two
+ * bars at most, like a section's cue on the Play page, however long the count-in after a jump is.
+ */
+export function lastBars(clicks: readonly CountInClick[], bars: number): CountInClick[] {
+  const total = clicks.reduce((n, c) => Math.max(n, c.bar), 1);
+  return total <= bars ? [...clicks] : clicks.filter((c) => c.bar > total - bars).map((c) => ({ ...c, bar: c.bar - (total - bars) }));
 }
 
 export interface PlanPart {
@@ -354,6 +429,10 @@ export function planClicks(input: PlanInput): ClickPlan {
   const marks = data.marks;
   const n = beats.length;
   const EPS = 1e-6;
+  // At double or half speed, the tempo found doubled or halved: read on its own it can round another way (100.004 reads
+  // 100, but doubled, 200.01).
+  const scale = data.tempo.kind === "found" && data.tempo.scale ? data.tempo.scale : 1;
+  const bpmAt = (seconds: number) => Math.round(bpmOf(seconds * scale) * scale * 100) / 100;
 
   // Where each part starts: its mark, on the beat it is on (a later mark on the same beat stays where it is).
   const anchors: (number | null)[] = [];
@@ -468,7 +547,7 @@ export function planClicks(input: PlanInput): ClickPlan {
       anchor: a,
       silent: silent[p],
       beats: own.length,
-      bpm: span > 0 ? bpmOf(span / (paced.length - 1)) : null,
+      bpm: span > 0 ? bpmAt(span / (paced.length - 1)) : null,
       countIn: silent[p] || a === null ? null : countIn(a),
       leadIn: false,
     };
@@ -531,7 +610,7 @@ export function planClicks(input: PlanInput): ClickPlan {
   // The song's average: the counted beats from the first to the one before the band's last hit, over the time between.
   const counted = Math.floor((n - 1) / step);
   const lastCounted = counted > 2 ? counted - 1 : counted;
-  const average = lastCounted > 0 ? bpmOf((beats[lastCounted * step] - beats[0]) / lastCounted) : null;
+  const average = lastCounted > 0 ? bpmAt((beats[lastCounted * step] - beats[0]) / lastCounted) : null;
   return {
     beats,
     step,
@@ -540,7 +619,7 @@ export function planClicks(input: PlanInput): ClickPlan {
     parts,
     starts,
     one: oneIndex >= 0 ? beats[oneIndex] : null,
-    bpm: paces.length ? bpmOf(median(paces)) : null,
+    bpm: paces.length ? bpmAt(median(paces)) : null,
     even,
     average,
     intro,
@@ -621,13 +700,20 @@ export function markAtTap(marks: readonly PracticeMark[], plan: ClickPlan, t: nu
   return insertMark(marks, { t: nearestBarLine(plan, snapTap(plan.beats, t)), kind: UNNAMED, variant: "", dynamic: "", click: true });
 }
 
+/** Beat i of the plan; before the first one, going back from it at the pace of the first ones. Null where there is none. */
+function planBeat(beats: readonly number[], i: number): number | null {
+  if (i >= 0) return i < beats.length ? beats[i] : null;
+  const at = beats.length >= 2 ? beats[0] + i * firstPace(beats) : -1;
+  return at >= -0.001 ? Math.max(0, at) : null;
+}
+
 /** A mark moved one beat earlier (-1) or later (1), or by 50 ms where no beat was found near it. */
 export function stepMark(marks: readonly PracticeMark[], plan: ClickPlan, index: number, by: 1 | -1): PracticeMark[] | string {
   const anchor = plan.parts[index]?.anchor ?? null;
   if (anchor === null) return moveMark(marks, index, (marks[index]?.t ?? 0) + by * 0.05);
-  const i = anchor + by * plan.step;
-  if (i < 0 || i >= plan.beats.length) return "There's no beat there.";
-  return moveMark(marks, index, plan.beats[i]);
+  const at = planBeat(plan.beats, anchor + by * plan.step);
+  if (at === null) return "There's no beat there.";
+  return moveMark(marks, index, at);
 }
 
 /**
@@ -675,18 +761,23 @@ export function chartFrom(source: PlanSource, data: PracticeData, sections: read
     const i = exact ? beatAt(beats, t) : -1;
     start = i >= 0 ? roundTime(beats[i]) : snapTap(beats, t);
   }
-  const plan = makePlan(source, next);
+  // Planned with bar 1 as the "1" and no marks yet, so the beats go back to it when it is before the first one found.
+  const plan = makePlan(source, { ...next, one: start, marks: [] });
   const marks = marksFromChart(sections, start, plan, source.duration);
   if (!marks.length) return "No beat was found to count the bars on.";
   return { ...next, one: start, marks };
 }
 
+/** Whether a part is marked (an end of the song alone isn't one): the click then comes in at the first mark. */
+const hasPart = (marks: readonly PracticeMark[]) => marks.length > 0 && marks[0].kind !== SONG_END;
+
 /**
  * "This is 1": the beat at `t` (a tap) is the first of a bar. Before the first mark, that is where the bars are
- * counted from. In a part, its mark moves the beat or two that makes it so (it was set a beat or two off). In a
- * steady tempo the beats themselves move to the tap as well.
+ * counted from, and before the first beat found (a quiet intro), where the click starts. In a part, its mark moves the
+ * beat or two that makes it so (it was set a beat or two off). In a steady tempo the beats themselves move to the tap.
  */
 export function oneAtTap(source: PlanSource, data: PracticeData, t: number): PracticeData | string {
+  const markFirst = "Once a part is marked, the click starts at the first mark. To start it here, mark a part here.";
   let next = data;
   let plan: ClickPlan;
   let b: number;
@@ -696,11 +787,14 @@ export function oneAtTap(source: PlanSource, data: PracticeData, t: number): Pra
     b = nearestBeat(plan.beats, next.one!);
   } else {
     plan = makePlan(source, data);
-    b = beatAt(plan.beats, t - tapLag(plan.beats, t));
+    const heard = t - tapLag(plan.beats, t);
+    b = beatAt(plan.beats, heard);
+    const before = b < 0 && plan.beats.length >= 2 ? beatBefore(plan.beats, heard) : null;
+    if (before !== null) return hasPart(data.marks) ? markFirst : { ...next, one: roundTime(before) };
   }
   if (b < 0) return "No beat was found here.";
   const part = plan.starts.reduce((found, s, i) => (s <= plan.beats[b] + 1e-6 ? i : found), -1);
-  if (part < 0) return { ...next, one: roundTime(plan.beats[b]) };
+  if (part < 0) return data.tempo.kind === "found" && hasPart(data.marks) ? markFirst : { ...next, one: roundTime(plan.beats[b]) };
   if (data.marks[part]?.kind === SONG_END) return "That's after the end of the song.";
   const anchor = plan.parts[part].anchor;
   if (anchor === null) {
@@ -716,14 +810,32 @@ export function oneAtTap(source: PlanSource, data: PracticeData, t: number): Pra
   const phase = ((k % plan.perBar) + plan.perBar) % plan.perBar;
   if (phase === 0) return next;
   const by = phase <= plan.perBar / 2 ? phase : phase - plan.perBar;
-  const target = anchor + by * plan.step;
+  // The first part's mark can go back before the first beat (into a quiet intro).
+  const at = planBeat(plan.beats, anchor + by * plan.step);
   const before = part > 0 ? plan.starts[part - 1] : -Infinity;
   const after = part + 1 < plan.starts.length ? plan.starts[part + 1] : Infinity;
-  if (target < 0 || target >= plan.beats.length || plan.beats[target] <= before + 0.05 || plan.beats[target] >= after - 0.05) {
-    return "Another mark is in the way. Move this part's mark instead.";
-  }
-  const marks = moveMark(next.marks, part, plan.beats[target]);
+  if (at === null) return "There's no beat there. Move this part's mark instead.";
+  if (at <= before + 0.05 || at >= after - 0.05) return "Another mark is in the way. Move this part's mark instead.";
+  const marks = moveMark(next.marks, part, at);
   return typeof marks === "string" ? marks : { ...next, marks };
+}
+
+/**
+ * The click halfway between the beats found (on), or back on them (off). The marks and the "1" go along, half a beat
+ * later (on) or earlier (off), so they keep their place in the bar, and turning it on and off again leaves them as they were.
+ */
+export function setOffbeat(source: PlanSource, data: PracticeData, on: boolean): PracticeData {
+  if (data.tempo.kind !== "found" || data.offbeat === on) return data;
+  const next = { ...data, offbeat: on };
+  const beats = clickBeats(source.found, next, source.duration);
+  const move = (t: number) => {
+    const i = nearestBeat(beats, t);
+    if (i < 0) return t;
+    const j = on ? (beats[i] > t + 0.001 ? i : i + 1) : beats[i] < t - 0.001 ? i : i - 1;
+    // Only a mark on a beat (half a beat from one of these): one where no beat was found stays.
+    return j >= 0 && j < beats.length && Math.abs(beats[j] - t) <= 0.75 * gapAt(beats, j) ? roundTime(beats[j]) : t;
+  };
+  return { ...next, one: data.one === null ? null : move(data.one), marks: data.marks.map((m) => ({ ...m, t: move(m.t) })) };
 }
 
 /** Move the whole click by `by` seconds; the marks and the "1" move with it, so they stay on their beats. */

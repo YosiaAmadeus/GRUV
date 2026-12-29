@@ -1,7 +1,7 @@
 import type { CueSay } from "../chart";
 import type { MeterInfo } from "../music";
 import type { CountInClick, PlanClick } from "../practice";
-import { PHRASE_TAIL, countInWord, type MetronomeEngine, type TickEvent } from "./MetronomeEngine";
+import { PHRASE_TAIL, countInBeatWord, type MetronomeEngine, type TickEvent } from "./MetronomeEngine";
 
 /**
  * What the Practice page shows for a click, delivered when it is heard. `bar` is the bar of the part (1-based); in a
@@ -24,7 +24,7 @@ export interface PracticeTimeline {
    * Per part (mark): where it starts, its bars when they are whole, the count-in into it (or none), and whether that
    * count-in also plays when the recording plays on into the part (see PlanPart.leadIn).
    */
-  parts: { from: number; bars: number | null; countIn: CountInClick[] | null; leadIn: boolean }[];
+  parts: { from: number; bars: number | null; countIn: CountInClick[] | null; leadIn: boolean; cue: CountInClick[] | null }[];
   /** The count-in into the first bar the click plays (see PlanIntro in practice.ts), or null. */
   intro: { to: number; countIn: CountInClick[]; part: number; leadIn: boolean } | null;
   meter: MeterInfo;
@@ -454,7 +454,6 @@ export class PracticePlayer {
     if (c.clicks) this.engine.clickAt(b.time, b.beat === 0 ? 1 : 2);
     const beats = tl.meter.beatLengths.length;
     const beatInBar = b.beat + 1;
-    const wordBar = c.bars === 1 ? 2 : b.bar;
     let text: string;
     if (b.bar === 1 && b.beat === 0 && c.say) {
       c.phraseEnd = this.engine.sayNameAt(b.time, c.say, c.length);
@@ -464,10 +463,12 @@ export class PracticePlayer {
       text = c.name;
     } else if (tl.spoken) {
       // A part with no spoken name is counted "1, 2, 1 2 3 4": the "Intro" of the metronome's count-in would be wrong here.
-      const word = countInWord(beats, wordBar, beatInBar);
-      const key = word.vocalKey === "intro" ? "1" : word.vocalKey;
-      if (key) this.engine.sayCountAt(b.time, key, wordBar === 1);
-      text = word.vocalKey === "intro" ? "1" : word.word;
+      // In three or four bars, where the half-time bar has its own "1", the first bar only clicks.
+      const word = countInBeatWord(c.bars, b.bar, beats, beatInBar);
+      const intro = word.vocalKey === "intro";
+      const key = intro ? (c.bars === 2 ? "1" : "") : word.vocalKey;
+      if (key) this.engine.sayCountAt(b.time, key, b.bar < c.bars);
+      text = intro ? (key || "•") : word.word;
     } else {
       text = String(beatInBar);
     }
@@ -508,13 +509,13 @@ export class PracticePlayer {
           this.countIn = this.planCountIn(r.ctxStart + (first - r.recFrom), lead.from, lead.countIn!, say);
         }
         // Playing on into a part over the clicks: its name (and dynamic) is said before it, then the count, as the
-        // metronome cues a section. Not where its count-in plays anyway (a jump to it, a lead-in).
+        // metronome cues a section (in two bars at most). Not where its count-in plays anyway (a jump to it, a lead-in).
         if (tl.spoken) {
           tl.parts.forEach((part, p) => {
-            const first = part.countIn?.[0]?.t;
+            const first = part.cue?.[0]?.t;
             if (!tl.says[p] || part.leadIn || first === undefined || first < r.clicked || first >= recUntil || first < r.recFrom || first < r.clickFrom || part.from >= r.recTo) return;
             if (this.countIn && this.countIn.clicks && r.ctxStart + (first - r.recFrom) < this.countIn.end) return; // a count-in still has it
-            this.countIn = this.planCountIn(r.ctxStart + (first - r.recFrom), part.from, part.countIn!, tl.says[p], false);
+            this.countIn = this.planCountIn(r.ctxStart + (first - r.recFrom), part.from, part.cue!, tl.says[p], false);
           });
         }
         this.scheduleCountIn(Math.min(horizon, runEnd(r)), tl);

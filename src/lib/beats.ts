@@ -757,7 +757,7 @@ export function trackBeats(env: OnsetEnvelope, hintBpm?: number, unit: 4 | 8 = 4
   const even = evenOut(repairSlips(at.slice(0, end), o), o);
   const heard = even.map((f) => peakNear(o, f).height >= WEAK * typical);
   const toSeconds = (f: number) => env.start + f / env.fps + CALIBRATION;
-  const times = [...steadyGrid(smoothBeats(even, heard).map(toSeconds)), ...tail.beats.map(toSeconds)];
+  const times = [...steadyGrid(smoothBeats(even, heard).map(toSeconds), even.map(toSeconds)), ...tail.beats.map(toSeconds)];
   // A last chord pushed early still gets its beat's click, but where that beat is at the pace the band ended at: the
   // band plays ahead of the click, and the click (and the bars it goes on for after) doesn't jump.
   if (tail.pushed && times.length >= 2) times.push(2 * times[times.length - 1] - times[times.length - 2]);
@@ -907,6 +907,8 @@ function repairSlips(at: number[], o: Float32Array): number[] {
   return out;
 }
 
+/** How many beats on each side of a grid beat its place is read from (eight bars of 4/4 in all). */
+const GRID_REACH = 16;
 /** Of the beats found, how many must sit on one even grid for the recording to count as played to a click. */
 const STEADY_SHARE = 0.8;
 /** How far off the grid a beat may be and still be on it (seconds; less for a fast beat). */
@@ -958,9 +960,12 @@ function fitGrid(beats: readonly number[], period: number): Grid | null {
  * long stretches: on a grid of the song's own beats, the click then keeps to every other one all through, on the side
  * most beats were found on (a recording made to a click doesn't turn around halfway). Before the first
  * beat on the grid and after the last, beats near it are put on it and the rest (a free intro, a slowing ending) stay
- * as found. A recording whose beats drift (a live band) is left as it is.
+ * as found. A recording whose beats drift (a live band) is left as it is. The grid's pace is read a few bars at a time
+ * (GRID_REACH), so a band that keeps close to one tempo without a click, a few ms slower in one part and catching up in
+ * another, is followed too. `found` are the beats as found, before they were smoothed (as many): the grid is fitted to
+ * them, since smoothing turns a slip onto the "and" into a ramp of beats just off the grid, which would tilt it.
  */
-export function steadyGrid(beats: readonly number[]): number[] {
+export function steadyGrid(beats: readonly number[], found?: readonly number[]): number[] {
   const n = beats.length;
   if (n < 16) return [...beats];
   const stretch = 16;
@@ -968,11 +973,12 @@ export function steadyGrid(beats: readonly number[]): number[] {
   for (let i = 0; i + stretch < n; i++) paces.push((beats[i + stretch] - beats[i]) / stretch);
   const pace = median(paces);
   if (!(pace > 0)) return [...beats];
+  const fitOn = found && found.length === n ? found : beats;
   let step = 1;
-  let fit = fitGrid(beats, pace);
+  let fit = fitGrid(fitOn, pace);
   if (!fit) {
     step = 2;
-    fit = fitGrid(beats, pace / 2);
+    fit = fitGrid(fitOn, pace / 2);
   }
   if (!fit) return [...beats];
   const { start, period, index } = fit;
@@ -983,7 +989,42 @@ export function steadyGrid(beats: readonly number[]): number[] {
   const onSide = (k: number) => ((k % step) + step) % step === side;
   const good = fit.good;
 
-  const grid = (k: number) => start + k * period;
+  // Grid beat k: on the line through the beats on the grid nearest it (GRID_REACH beats each side), as found.
+  const ks: number[] = [];
+  const ts: number[] = [];
+  good.forEach((g, i) => {
+    if (!g) return;
+    ks.push(index[i]);
+    ts.push(fitOn[i]);
+  });
+  const reach = GRID_REACH * step;
+  const placed = new Map<number, number>();
+  const grid = (k: number) => {
+    const known = placed.get(k);
+    if (known !== undefined) return known;
+    let lo = 0;
+    let hi = ks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ks[mid] < k) lo = mid + 1;
+      else hi = mid;
+    }
+    const to = Math.min(ks.length, Math.max(0, lo - reach) + 2 * reach);
+    const from = Math.max(0, to - 2 * reach);
+    let sk = 0, st = 0, skk = 0, skt = 0;
+    const m = to - from;
+    for (let j = from; j < to; j++) {
+      sk += ks[j];
+      st += ts[j];
+      skk += ks[j] * ks[j];
+      skt += ks[j] * ts[j];
+    }
+    const d = m * skk - sk * sk;
+    const b = m >= 4 && d > 0 ? (m * skt - sk * st) / d : period;
+    const at = m >= 4 && d > 0 ? (st - b * sk) / m + b * k : start + k * period;
+    placed.set(k, at);
+    return at;
+  };
   const first = good.indexOf(true);
   const last = good.lastIndexOf(true);
   if (first < 0) return [...beats];
@@ -1020,9 +1061,16 @@ export function steadyGrid(beats: readonly number[]): number[] {
 }
 
 /**
+ * How close (a fraction below the best) the score of the beats the click starts on has to be for them to be taken as
+ * the "1" instead. A kick on 1 and 3 scores those two within a few percent of each other (2 to 7% in real songs), so
+ * the best alone is a coin toss between them; a band nearly always comes in on a "1".
+ */
+const ONE_TIE = 0.1;
+
+/**
  * A guess at where a bar starts: of every `cycle`-th beat (the beats in a bar, or two bars' worth of beats at half
- * speed), the set with the most low end (the kick drum, a new bass note) and onset. Returns one of `beats`, or null
- * without any.
+ * speed), the set with the most low end (the kick drum, a new bass note) and onset; the set the first beat is in when
+ * it scores close to that (see ONE_TIE). Returns one of `beats`, or null without any.
  */
 export function guessOne(beats: readonly number[], env: OnsetEnvelope, cycle: number): number | null {
   if (!beats.length) return null;
@@ -1036,6 +1084,7 @@ export function guessOne(beats: readonly number[], env: OnsetEnvelope, cycle: nu
 
   let best = 0;
   let bestScore = -Infinity;
+  let firstScore = 0;
   for (let phase = 0; phase < cycle; phase++) {
     let score = 0;
     let count = 0;
@@ -1043,12 +1092,13 @@ export function guessOne(beats: readonly number[], env: OnsetEnvelope, cycle: nu
       score += (2 * low[i]) / meanLow + all[i] / meanAll;
       count++;
     }
+    if (phase === 0) firstScore = count ? score / count : 0;
     if (count && score / count > bestScore) {
       bestScore = score / count;
       best = phase;
     }
   }
-  return beats[best];
+  return beats[firstScore >= (1 - ONE_TIE) * bestScore ? 0 : best];
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { clampBpm, isSubdivision, isSupportedSig, type BeatUnit, type Subdivision } from "@/lib/music";
+import { clampBpm, isCountInBars, isSubdivision, isSupportedSig, type BeatUnit, type CountInBars, type Subdivision } from "@/lib/music";
 
 export interface SettingsValues {
   /** Used for free tempo (after leaving a setlist) and as defaults for new songs. */
@@ -10,8 +10,11 @@ export interface SettingsValues {
   defaultSubdivision: Subdivision;
   /** Count-in cue (spoken count-in before the click) for Free Tempo and as the starting point for new songs. */
   defaultCountIn: boolean;
-  /** How many bars the count-in lasts. One bar just counts every beat; two bars start with a half-time "intro" bar. */
-  countInBars: 1 | 2;
+  /**
+   * How many bars the count-in lasts. One bar just counts every beat; two bars start with a half-time "intro" bar; three
+   * and four open with "Intro" and count "1 • 2 •" before the last bar. A section's cue in a chart is two bars at most.
+   */
+  countInBars: CountInBars;
   /** When a song with a chart reaches its last bar, carry straight on with the next song in the setlist. */
   autoAdvance: boolean;
   stageHighContrast: boolean;
@@ -51,7 +54,7 @@ function sanitize(raw: unknown): Partial<SettingsValues> {
     out.defaultBeatUnit = r.defaultBeatUnit;
   }
   if (isSubdivision(r.defaultSubdivision)) out.defaultSubdivision = r.defaultSubdivision;
-  if (r.countInBars === 1 || r.countInBars === 2) out.countInBars = r.countInBars;
+  if (isCountInBars(r.countInBars)) out.countInBars = r.countInBars;
   for (const key of ["defaultCountIn", "autoAdvance", "stageHighContrast", "stageShowNext", "stageHoldToExit", "wakeLock"] as const) {
     if (typeof r[key] === "boolean") out[key] = r[key] as boolean;
   }

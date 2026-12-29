@@ -1,5 +1,5 @@
 import { cuePhrases, MAX_SPOKEN_NUMBER, SECTION_KINDS, type BarCue, type CuePlan, type CueSay } from "../chart";
-import { beatClickOffsets, meterInfo, type MeterInfo, type SoundKit } from "../music";
+import { beatClickOffsets, isCountInBars, meterInfo, type CountInBars, type MeterInfo, type SoundKit } from "../music";
 import { SAMPLE_KITS } from "../soundSamples";
 
 /** What the UI shows for one scheduled note, delivered when the note is actually heard. */
@@ -73,6 +73,21 @@ function isIos(): boolean {
   return /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
 
+/**
+ * The word for a beat of a count-in `bars` long, in its bar `bar` (from 1): the last bar counts every beat ("1 2 3 4"),
+ * the one before it counts in half time ("Intro • 2 •" in two bars). In three or four bars "Intro" opens the first bar
+ * instead and the half-time bar counts "1 • 2 •" ("Intro • • • | 1 • 2 • | 1 2 3 4"); the second of four only clicks.
+ * One bar just counts.
+ */
+export function countInBeatWord(bars: number, bar: number, beats: number, beatInBar: number): { vocalKey: string; word: string } {
+  if (bars <= 1 || bar >= bars) return countInWord(beats, 2, beatInBar);
+  if (bar === bars - 1) {
+    const word = countInWord(beats, 1, beatInBar);
+    return bars > 2 && word.vocalKey === "intro" ? { vocalKey: "1", word: "1" } : word;
+  }
+  return bar === 1 && beatInBar === 1 ? { vocalKey: "intro", word: "INTRO" } : { vocalKey: "", word: "•" };
+}
+
 /** Count-in words for the 2-bar cue. Bar 1 is "half time", bar 2 counts every beat. */
 export function countInWord(beats: number, bar: number, beatInBar: number): { vocalKey: string; word: string } {
   if (bar === 1) {
@@ -132,7 +147,7 @@ export class MetronomeEngine {
    * 1 = one bar that counts every beat; 2 = a half-time "intro" bar followed by a bar counting every beat. A song with a
    * chart opens either one with the name of its first section.
    */
-  private countInBars: 1 | 2 = 2;
+  private countInBars: CountInBars = 2;
   private volume = 1;
   private muted = false;
 
@@ -214,13 +229,12 @@ export class MetronomeEngine {
     const start = ctx.currentTime + 0.1;
     const total = 4 * this.countInBars;
     for (let i = 0; i < total; i++) {
-      // A one-bar count-in counts every beat, like the second bar of the two-bar version.
-      const bar = this.countInBars === 1 ? 2 : i < 4 ? 1 : 2;
+      const bar = Math.floor(i / 4) + 1;
       const beatInBar = (i % 4) + 1;
       const time = start + i * beat;
-      const { vocalKey } = countInWord(4, bar, beatInBar);
+      const { vocalKey } = countInBeatWord(this.countInBars, bar, 4, beatInBar);
       this.playSoundKit(time, true, beatInBar === 1, 1);
-      if (spoken && vocalKey) this.playVocalCount(time, vocalKey, bar === 1);
+      if (spoken && vocalKey) this.playVocalCount(time, vocalKey, bar < this.countInBars);
     }
     return total * beat + 0.6; // seconds until the last word has finished
   }
@@ -409,7 +423,7 @@ export class MetronomeEngine {
   }
 
   setCountInBars(bars: number) {
-    if (bars === 1 || bars === 2) this.countInBars = bars;
+    if (isCountInBars(bars)) this.countInBars = bars;
   }
 
   setVolume(volume: number) {
@@ -827,11 +841,11 @@ export class MetronomeEngine {
 
   /**
    * Say one beat of the count-in and return what the screen shows for it. A song with a chart is counted in with the name
-   * of its first section on the first beat: in place of "Intro" in two bars ("Verse, 2, 1 2 3 4"), in place of "1" in
-   * one ("Verse, 3, 4"). A beat that falls while that name is still being said says nothing and keeps the name on
+   * of its first section on the first beat: in place of "Intro" in two bars or more ("Verse, 2, 1 2 3 4"), in place of
+   * "1" in one ("Verse, 3, 4"). A beat that falls while that name is still being said says nothing and keeps the name on
    * screen, like a section cue does.
    */
-  private sayCountIn(time: number, beats: number, wordBar: number, beatInBar: number, first: boolean): string {
+  private sayCountIn(time: number, beats: number, bar: number, beatInBar: number, first: boolean): string {
     const opening = this.plan?.opening;
     if (opening && first) {
       this.phraseEnd = this.sayName(time, opening, this.countInBars * this.barSeconds());
@@ -839,18 +853,16 @@ export class MetronomeEngine {
       return this.countInName;
     }
     if (this.countInName && time < this.phraseEnd - PHRASE_TAIL) return this.countInName;
-    const { vocalKey, word } = countInWord(beats, wordBar, beatInBar);
-    if (vocalKey) this.playVocalCount(time, vocalKey, wordBar === 1);
+    const { vocalKey, word } = countInBeatWord(this.countInBars, bar, beats, beatInBar);
+    if (vocalKey) this.playVocalCount(time, vocalKey, bar < this.countInBars);
     return word;
   }
 
-  /** Count-in (one or two bars). Vocals and on-screen words only on main beats; other clicks are ghost notes. */
+  /** Count-in (one to four bars). Vocals and on-screen words only on main beats; other clicks are ghost notes. */
   private scheduleCountInNote() {
     const beats = this.meter.beatLengths.length;
     const countBeat = this.countInBeatIndex % beats;
     const barNumber = Math.floor(this.countInBeatIndex / beats) + 1;
-    // A one-bar count-in counts every beat; the half-time "intro" bar only belongs to the two-bar version.
-    const wordBar = this.countInBars === 1 ? 2 : barNumber;
     const beatInBar = countBeat + 1;
     this.currentBeat = countBeat;
     this.clampPosition();
@@ -867,7 +879,7 @@ export class MetronomeEngine {
     }
     if (this.currentSub === 0) {
       this.playSoundKit(time, true, beatInBar === 1, 1);
-      const countText = this.sayCountIn(time, beats, wordBar, beatInBar, first);
+      const countText = this.sayCountIn(time, beats, barNumber, beatInBar, first);
       this.pushVisual({ time, beat: countBeat, sub: 0, slot, bar: barNumber, countIn: true, countText, cueing: false, cueText: null });
     } else {
       this.playSoundKit(time, false, false, 1);

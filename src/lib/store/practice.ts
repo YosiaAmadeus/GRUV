@@ -7,6 +7,7 @@ import { clampBpm, coerceSubdivision, isSupportedSig, meterInfo } from "@/lib/mu
 import {
   chartFrom,
   labelMarks,
+  lastBars,
   makePlan,
   markAtTap,
   moveMark,
@@ -14,6 +15,7 @@ import {
   partRange,
   readPractice,
   roundTime,
+  setOffbeat,
   shiftClick,
   snapTap,
   stepMark,
@@ -102,6 +104,10 @@ interface PracticeState extends PracticeValues {
   markToHere: (index: number) => number | null;
   /** The beats found, at the speed found or double or half of it. */
   setScale: (scale: TempoScale) => void;
+  /** The click halfway between the beats found (they were found on the "and"), or back on them. */
+  setOffbeat: (on: boolean) => void;
+  /** Set the song to the tempo the click goes at here (at any speed), for the Play page too. */
+  setSongBpm: (bpm: number) => Promise<void>;
   /** A steady tempo for the click instead of the beats found (null: back to those). */
   setSteady: (bpm: number | null) => void;
   /** Move the whole click (seconds). */
@@ -145,22 +151,24 @@ let planKey = "";
 
 /**
  * The beats found in the open recording, at the tempo found in it. The song's BPM only picks half or double that tempo
- * when it is one of those, and the meter says whether a beat is a quarter or an eighth (found again when they change).
+ * when it is one of those (the BPM the beats were found at before, when the song was set to the click at double or half
+ * speed), and the meter says whether a beat is a quarter or an eighth (found again when they change).
  */
-function foundBeats(track: Track): number[] | null {
+function foundBeats(track: Track, data: PracticeData): number[] | null {
   const env = envelope;
   if (!env) return null;
   const unit = isSupportedSig(track.timeSignature, track.beatUnit) && track.beatUnit === 8 ? 8 : 4;
-  if (!tracked || tracked.env !== env || tracked.hint !== track.bpm || tracked.unit !== unit) {
-    tracked = { env, hint: track.bpm, unit, beats: trackBeats(env, track.bpm, unit) };
+  const hint = (data.tempo.kind === "found" && data.tempo.findAt) || track.bpm;
+  if (!tracked || tracked.env !== env || tracked.hint !== hint || tracked.unit !== unit) {
+    tracked = { env, hint, unit, beats: trackBeats(env, hint, unit) };
   }
   return tracked.beats;
 }
 
-function sourceFor(track: Track): PlanSource {
+function sourceFor(track: Track, data: PracticeData): PlanSource {
   const env = envelope;
   return {
-    found: foundBeats(track),
+    found: foundBeats(track, data),
     meter: practiceMeter(track),
     subdivision: coerceSubdivision(track.subdivision, isSupportedSig(track.timeSignature, track.beatUnit) ? track.beatUnit : 4),
     countInBars: useSettings.getState().countInBars,
@@ -477,16 +485,20 @@ export const usePractice = create<PracticeState>()(
         },
         tapBarOne: (at) => {
           const c = current();
-          if (c) apply(chartFrom(sourceFor(c.track), c.data, c.track.sections ?? [], at ?? player().position()), (data) => get().edit(() => data));
+          if (!c) return;
+          const made = chartFrom(sourceFor(c.track, c.data), c.data, c.track.sections ?? [], at ?? player().position());
+          apply(made, (data) => get().edit(() => data));
         },
         markFromChart: () => {
           const c = current();
-          if (c) apply(chartFrom(sourceFor(c.track), c.data, c.track.sections ?? [], c.plan.starts[0] ?? 0, true), (data) => get().edit(() => data));
+          if (!c) return;
+          const made = chartFrom(sourceFor(c.track, c.data), c.data, c.track.sections ?? [], c.plan.starts[0] ?? 0, true);
+          apply(made, (data) => get().edit(() => data));
         },
         tapOne: (at) => {
           const c = current();
           if (!c) return;
-          apply(oneAtTap(sourceFor(c.track), c.data, at ?? player().position()), (data) => {
+          apply(oneAtTap(sourceFor(c.track, c.data), c.data, at ?? player().position()), (data) => {
             if (data === c.data) toast.info("That beat is a 1 already.");
             else get().edit(() => data);
           });
@@ -515,7 +527,29 @@ export const usePractice = create<PracticeState>()(
           get().edit((d) => ({ ...d, marks: moved }));
           return t;
         },
-        setScale: (scale) => get().edit((d) => ({ ...d, tempo: { kind: "found", scale } })),
+        setScale: (scale) =>
+          get().edit((d) => {
+            const findAt = d.tempo.kind === "found" ? d.tempo.findAt : undefined;
+            return { ...d, tempo: findAt ? { kind: "found", scale, findAt } : { kind: "found", scale } };
+          }),
+        setOffbeat: (on) => {
+          const c = current();
+          if (c) get().edit(() => setOffbeat(sourceFor(c.track, c.data), c.data, on));
+        },
+        setSongBpm: async (bpm) => {
+          const c = current();
+          if (!c) return;
+          const { track, data } = c;
+          // At double or half speed, the beats stay the ones found at the song's BPM now: the new BPM would have them found
+          // at that speed instead (and the speed button would double or halve that again).
+          if (data.tempo.kind === "found" && data.tempo.scale !== 1 && !data.tempo.findAt) {
+            const findAt = track.bpm;
+            get().edit((d) => (d.tempo.kind === "found" ? { ...d, tempo: { ...d.tempo, findAt } } : d));
+            saveNow();
+          }
+          const { timeSignature, beatUnit, subdivision, countIn } = track;
+          await useLibrary.getState().updateTrackSettings(track.id, { bpm, timeSignature, beatUnit, subdivision, countIn });
+        },
         setSteady: (bpm) => get().edit((d) => ({ ...d, tempo: bpm === null ? { kind: "found", scale: 1 } : { kind: "steady", bpm: clampBpm(bpm) } })),
         nudgeShift: (by) => {
           const c = current();
@@ -533,7 +567,7 @@ export const usePractice = create<PracticeState>()(
             return;
           }
           const data = practiceDataOf(track, s.draft);
-          const source = sourceFor(track);
+          const source = sourceFor(track, data);
           const key = [track.id, track.bpm, track.timeSignature, track.beatUnit, source.subdivision, source.countInBars, source.duration, envelopeId, JSON.stringify(data)].join("|");
           let plan = s.plan;
           if (!plan || key !== planKey) {
@@ -545,7 +579,13 @@ export const usePractice = create<PracticeState>()(
           player().setTimeline({
             key: `${key}|${s.spoken}`,
             clicks: plan.clicks,
-            parts: plan.parts.map((p) => ({ from: p.from, bars: !p.silent && p.beats > 0 && p.beats % perBar === 0 ? p.beats / perBar : null, countIn: p.countIn, leadIn: p.leadIn })),
+            parts: plan.parts.map((p) => ({
+              from: p.from,
+              bars: !p.silent && p.beats > 0 && p.beats % perBar === 0 ? p.beats / perBar : null,
+              countIn: p.countIn,
+              leadIn: p.leadIn,
+              cue: p.countIn && lastBars(p.countIn, 2),
+            })),
             intro: plan.intro,
             meter: source.meter,
             spoken: s.spoken,

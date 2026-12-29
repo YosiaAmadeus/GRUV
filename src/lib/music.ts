@@ -5,6 +5,11 @@ import { SAMPLE_KITS } from "./soundSamples";
 export const MIN_BPM = 30;
 export const MAX_BPM = 300;
 
+/** How many bars a count-in lasts (set in Settings). */
+export type CountInBars = 1 | 2 | 3 | 4;
+export const COUNT_IN_BARS: readonly CountInBars[] = [1, 2, 3, 4];
+export const isCountInBars = (value: unknown): value is CountInBars => value === 1 || value === 2 || value === 3 || value === 4;
+
 /**
  * A tempo is kept to two decimals at most (72.5, 72.25). A recording made at 72.5 drifts away from a click at 72 by
  * about 1.7 seconds over four minutes; with two decimals what is left stays well under what a drummer can hear.

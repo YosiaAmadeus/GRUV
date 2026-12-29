@@ -223,12 +223,13 @@ export function cueSay(section: LaidOutSection): CueSay {
 /**
  * Plan the spoken cue that leads into every section after the first, like the count-in leads into the song:
  * two bars before it the name is said (with its dynamic, "Verse 2, all in"), and in the bar right before it the
- * beats are counted. With a one-bar count-in setting there is a single bar that does both. The first section has no
+ * beats are counted, also with a count-in of three or four bars (only the count-in into the song is that long). With a
+ * one-bar count-in setting there is a single bar that does both. The first section has no
  * cue of its own: the count-in leads into it (and names it, see `opening`). When the two bars aren't free (the section
  * before is a single bar, so its own cue still has them), the cue shrinks to that single bar too: "All in, 2, 3, 4".
  * So every section is named, and no two cues share a bar. `spoken: false` plans no words, only where the chart ends.
  */
-export function buildCuePlan(layout: readonly LaidOutSection[], countInBars: 1 | 2, spoken: boolean): CuePlan {
+export function buildCuePlan(layout: readonly LaidOutSection[], countInBars: number, spoken: boolean): CuePlan {
   const bars = new Map<number, BarCue>();
   if (spoken) {
     let used = 0; // the last bar that already carries a cue (bar 0 = none yet)
@@ -236,7 +237,7 @@ export function buildCuePlan(layout: readonly LaidOutSection[], countInBars: 1 |
       const say = cueSay(section);
       const before = section.startBar - 1;
       if (before <= used) continue; // can't happen with sections of one bar or more, kept as a guard
-      if (countInBars === 2 && before - 1 > used) {
+      if (countInBars >= 2 && before - 1 > used) {
         bars.set(before - 1, { say });
         bars.set(before, { count: true });
       } else {
