@@ -710,8 +710,9 @@ function peakNear(o: Float32Array, frame: number): { at: number; height: number 
  * (tempoCurve), so it follows a band that speeds up or drags but not a single hit or push. The beats start on the first
  * of four in a row that are heard (a free intro before the band gets none), stop where the pulse fades (a last chord
  * ringing out), and follow the band's own last beats when it slows into the end or pushes the last chord early
- * (followOn). Null when no steady beat stands out (a song with no drums or strumming, a free intro all through) or the
- * recording is too short.
+ * (followOn); in a song played to a click, only once the band stops playing the click's beats (see steadyGrid). Null
+ * when no steady beat stands out (a song with no drums or strumming, a free intro all through) or the recording is too
+ * short.
  */
 export function trackBeats(env: OnsetEnvelope, hintBpm?: number, unit: 4 | 8 = 4): number[] | null {
   const o = env.all;
@@ -757,7 +758,13 @@ export function trackBeats(env: OnsetEnvelope, hintBpm?: number, unit: 4 | 8 = 4
   const even = evenOut(repairSlips(at.slice(0, end), o), o);
   const heard = even.map((f) => peakNear(o, f).height >= WEAK * typical);
   const toSeconds = (f: number) => env.start + f / env.fps + CALIBRATION;
-  const times = [...steadyGrid(smoothBeats(even, heard).map(toSeconds), even.map(toSeconds)), ...tail.beats.map(toSeconds)];
+  // The band plays at a time when an onset as strong as a heard beat's is within 30 ms of it (a drummer to a click is).
+  const played = (t: number) => {
+    const f = Math.round((t - CALIBRATION - env.start) * env.fps);
+    for (let k = Math.max(0, f - 3); k <= Math.min(n - 1, f + 3); k++) if (o[k] >= WEAK * typical) return true;
+    return false;
+  };
+  const times = steadyGrid(smoothBeats(even, heard).map(toSeconds), even.map(toSeconds), { after: tail.beats.map(toSeconds), played });
   // A last chord pushed early still gets its beat's click, but where that beat is at the pace the band ended at: the
   // band plays ahead of the click, and the click (and the bars it goes on for after) doesn't jump.
   if (tail.pushed && times.length >= 2) times.push(2 * times[times.length - 1] - times[times.length - 2]);
@@ -952,27 +959,40 @@ function fitGrid(beats: readonly number[], period: number): Grid | null {
   return good.filter(Boolean).length >= STEADY_SHARE * n ? { start, period, index, good } : null;
 }
 
+/** The ends of a recording, for steadyGrid: the beats followed one by one at the end, and where the band plays. */
+export interface GridEnds {
+  /** Beats after the others, followed one by one at the end (see followOn); not used to fit the grid. */
+  after: readonly number[];
+  /** Whether the band plays something at this time (seconds): an onset there. */
+  played: (t: number) => boolean;
+}
+
 /**
  * A recording made to a click (most studio songs) has its beats on one even grid. When most of the beats found sit on
  * one, they are all put on it: the few ms each beat carries of where it was found go, and so does a short stretch
  * where the finder lost its place (a few beats on the "and" around a pushed accent, which sounds like the click
  * slowing down and catching up). Counted at half speed, the finder can go from beats 1 and 3 to 2 and 4 and back, for
  * long stretches: on a grid of the song's own beats, the click then keeps to every other one all through, on the side
- * most beats were found on (a recording made to a click doesn't turn around halfway). Before the first
- * beat on the grid and after the last, beats near it are put on it and the rest (a free intro, a slowing ending) stay
- * as found. A recording whose beats drift (a live band) is left as it is. The grid's pace is read a few bars at a time
- * (GRID_REACH), so a band that keeps close to one tempo without a click, a few ms slower in one part and catching up in
- * another, is followed too. `found` are the beats as found, before they were smoothed (as many): the grid is fitted to
- * them, since smoothing turns a slip onto the "and" into a ramp of beats just off the grid, which would tilt it.
+ * most beats were found on (a recording made to a click doesn't turn around halfway). Before the first beat on the grid
+ * and after the last, the grid goes on for as long as the band still plays its beats (`ends`): near the ends the finder
+ * can follow hits between the beats instead (accents on a swung "and" took it a third of a beat off; the off-beat notes
+ * of a fill looked like a band slowing down), while the band is still with its click. Where the band stops playing the
+ * grid's beats (two in a row with nothing there: a free intro, a band slowing into the end), the beats found from there
+ * on stay as found; without `ends`, every beat outside the stretch on the grid that isn't near it does. A recording whose
+ * beats drift (a live band) is left as it is. The grid's pace is read a few bars at a time (GRID_REACH), so a band that
+ * keeps close to one tempo without a click, a few ms slower in one part and catching up in another, is followed too.
+ * `found` are the beats as found, before they were smoothed (as many): the grid is fitted to them, since smoothing turns
+ * a slip onto the "and" into a ramp of beats just off the grid, which would tilt it.
  */
-export function steadyGrid(beats: readonly number[], found?: readonly number[]): number[] {
+export function steadyGrid(beats: readonly number[], found?: readonly number[], ends?: GridEnds): number[] {
   const n = beats.length;
-  if (n < 16) return [...beats];
+  const after = ends?.after ?? [];
+  if (n < 16) return [...beats, ...after];
   const stretch = 16;
   const paces: number[] = [];
   for (let i = 0; i + stretch < n; i++) paces.push((beats[i + stretch] - beats[i]) / stretch);
   const pace = median(paces);
-  if (!(pace > 0)) return [...beats];
+  if (!(pace > 0)) return [...beats, ...after];
   const fitOn = found && found.length === n ? found : beats;
   let step = 1;
   let fit = fitGrid(fitOn, pace);
@@ -980,7 +1000,7 @@ export function steadyGrid(beats: readonly number[], found?: readonly number[]):
     step = 2;
     fit = fitGrid(fitOn, pace / 2);
   }
-  if (!fit) return [...beats];
+  if (!fit) return [...beats, ...after];
   const { start, period, index } = fit;
   // The side of the grid the click is on (every grid beat, or every other one): where most beats on it were found.
   const sides = new Array(step).fill(0);
@@ -1027,7 +1047,9 @@ export function steadyGrid(beats: readonly number[], found?: readonly number[]):
   };
   const first = good.indexOf(true);
   const last = good.lastIndexOf(true);
-  if (first < 0) return [...beats];
+  if (first < 0) return [...beats, ...after];
+  // The click's beat on the grid: each grid beat, or every other one.
+  const click = period * step;
   const out: number[] = [];
   /** A beat outside the stretch on the grid: when it is near a grid beat, on that one (the next one on the click's side). */
   const nearGrid = (t: number) => {
@@ -1035,7 +1057,39 @@ export function steadyGrid(beats: readonly number[], found?: readonly number[]):
     if (Math.abs(t - grid(k)) > 0.25 * period) return t;
     return grid(onSide(k) ? k : k + 1);
   };
-  for (let i = 0; i < first; i++) out.push(nearGrid(beats[i]));
+  /**
+   * The grid's beats on the click's side on from grid beat `from` (later with `dir` 1, earlier with -1), up to the one
+   * nearest the last (or first) of the beats found `outside` the stretch on the grid there, while the band plays them. A single one with nothing there is
+   * taken when the band plays the next, or at the very end when a beat was found close to it; two in a row and the band
+   * has `stopped` playing the grid.
+   */
+  const playOn = (from: number, dir: 1 | -1, outside: readonly number[]) => {
+    const taken: number[] = [];
+    if (!outside.length) return { taken, stopped: false };
+    const to = dir > 0 ? outside[outside.length - 1] : outside[0];
+    let missed: number | null = null;
+    for (let k = from + dir; ; k += dir) {
+      if (!onSide(k)) continue;
+      const t = grid(k);
+      if (dir * (t - to) > click / 2) {
+        const lone = missed;
+        if (lone !== null && outside.some((f) => Math.abs(f - lone) <= click / 4)) taken.push(lone);
+        return { taken, stopped: false };
+      }
+      if (ends?.played(t)) {
+        if (missed !== null) taken.push(missed);
+        missed = null;
+        taken.push(t);
+      } else if (missed !== null) return { taken, stopped: true };
+      else missed = t;
+    }
+  };
+  // Before the first beat on the grid: the grid back to the first beat found while the band plays it; the beats found
+  // before where it stops stay (near the grid, on it).
+  const head = playOn(index[first], -1, beats.slice(0, first));
+  const headFrom = head.taken.length ? head.taken[head.taken.length - 1] : Infinity;
+  if (!head.taken.length || head.stopped) for (let i = 0; i < first; i++) if (beats[i] < headFrom - click / 2) out.push(nearGrid(beats[i]));
+  out.push(...[...head.taken].reverse());
   for (let i = first; i <= last; ) {
     let j = i + 1;
     while (j <= last && !good[j]) j++;
@@ -1053,7 +1107,12 @@ export function steadyGrid(beats: readonly number[], found?: readonly number[]):
     }
     i = j;
   }
-  for (let i = last + 1; i < n; i++) out.push(nearGrid(beats[i]));
+  // After the last beat on the grid, the same on to the last beat found (those followed one by one at the end too).
+  const rest = [...beats.slice(last + 1), ...after];
+  const tail = playOn(index[last], 1, rest);
+  out.push(...tail.taken);
+  const tailTo = tail.taken.length ? tail.taken[tail.taken.length - 1] : -Infinity;
+  if (!tail.taken.length || tail.stopped) for (const t of rest) if (t > tailTo + click / 2) out.push(nearGrid(t));
   // In order, no two on one place (a beat near the grid at an end can land on a grid beat already there).
   const result: number[] = [];
   for (const t of out) if (!result.length || t - result[result.length - 1] > 0.25 * period * step) result.push(t);
@@ -1099,6 +1158,32 @@ export function guessOne(beats: readonly number[], env: OnsetEnvelope, cycle: nu
     }
   }
   return beats[firstScore >= (1 - ONE_TIE) * bestScore ? 0 : best];
+}
+
+// ---------------------------------------------------------------------------
+// The band's hits, for fixing a click by hand
+
+/** How strong the onset at a typical beat is (the middle one at `beats`, seconds), to tell the band's hits from the rest. */
+export function beatHeight(env: OnsetEnvelope, beats: readonly number[]): number {
+  const heights = beats.map((t) => peakNear(env.all, (t - CALIBRATION - env.start) * env.fps).height);
+  return heights.length ? median(heights) : 0;
+}
+
+/**
+ * The band's hits from one time to another (seconds): each onset that peaks at least WEAK of a typical beat's (`typical`,
+ * see beatHeight), where it peaks as a beat on it is placed (CALIBRATION in), and how strong it is (as the envelope).
+ */
+export function bandHits(env: OnsetEnvelope, from: number, to: number, typical: number): { t: number; height: number }[] {
+  const o = env.all;
+  const out: { t: number; height: number }[] = [];
+  const first = Math.max(1, Math.floor((from - CALIBRATION - env.start) * env.fps));
+  const last = Math.min(o.length - 2, Math.ceil((to - CALIBRATION - env.start) * env.fps));
+  for (let f = first; f <= last; f++) {
+    if (!(o[f] > o[f - 1] && o[f] >= o[f + 1] && o[f] >= WEAK * typical && o[f] > 0)) continue;
+    const p = peakNear(o, f);
+    out.push({ t: env.start + p.at / env.fps + CALIBRATION, height: p.height });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 // Input validation shared by server actions and client forms.
 // Server actions are public endpoints: every argument must be validated here, never trusted.
 
-import { isDynamicKind, isFreeKind, isNumberedKind, isSectionKind, isSectionVariant, type ChartSection } from "./chart";
+import { isDynamicKind, isFreeKind, isLetteredKind, isSectionKind, isSectionVariant, type ChartSection } from "./chart";
 import { MAX_BPM, MIN_BPM, isSubdivision, isSubdivisionAllowed, isSupportedSig, isValidBpm } from "./music";
 
 export const LIMITS = {
@@ -158,23 +158,25 @@ export function parseChartInput(raw: unknown): Parsed<{ sections: ChartSection[]
   let total = 0;
   for (const item of rawSections) {
     if (!item || typeof item !== "object") return { ok: false, error: "Invalid chart." };
-    const { kind, bars, variant = "", dynamic: rawDynamic = "" } = item as Record<string, unknown>;
+    const { kind, bars, variant = "", dynamic: rawDynamic = "", count = true } = item as Record<string, unknown>;
     if (!isSectionKind(kind)) return { ok: false, error: "Unknown section type." };
     if (!isSectionVariant(variant)) return { ok: false, error: "Unknown section letter." };
     if (rawDynamic !== "" && !isDynamicKind(rawDynamic)) return { ok: false, error: "Unknown dynamic." };
+    if (typeof count !== "boolean") return { ok: false, error: "Invalid chart." };
     // A dynamic goes with a part; a section that is a dynamic on its own has no second one.
     const dynamic = isDynamicKind(kind) ? "" : rawDynamic;
     if (isFreeKind(kind)) {
       // A free part has no bars, and nothing can follow it because the chart ends there.
       if (item !== rawSections[rawSections.length - 1]) return { ok: false, error: "A free part has to be the last part of the chart." };
-      sections.push({ kind, bars: 0, variant: "", dynamic });
+      sections.push({ kind, bars: 0, variant: "", dynamic, count });
       continue;
     }
     if (typeof bars !== "number" || !Number.isInteger(bars) || bars < 1 || bars > LIMITS.sectionBarsMax) {
       return { ok: false, error: `A section can be 1 to ${LIMITS.sectionBarsMax} bars long.` };
     }
     total += bars;
-    sections.push({ kind, bars, variant: isNumberedKind(kind) ? variant : "", dynamic }); // only Verse, Pre-Chorus and Chorus take a letter
+    // Only Intro, Verse, Pre-Chorus and Chorus take a letter.
+    sections.push({ kind, bars, variant: isLetteredKind(kind) ? variant : "", dynamic, count });
   }
   if (total > LIMITS.chartBarsMax) return { ok: false, error: `A chart can have up to ${LIMITS.chartBarsMax} bars in total.` };
   const notes = parseNotesInput(rawNotes);

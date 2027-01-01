@@ -1,9 +1,10 @@
 // Practice: playing along with a recording of a song. The recording stays on the device that added it (recordings.ts),
 // and so does where its beats are (beats.ts finds them there). What is saved with the song is how the click goes with
-// those beats (the fixes: double or half speed, where a "1" is, a shift, or a steady tempo instead) and where each part
-// starts in the recording (a mark). Times are seconds into the recording. Safe to import on client and server.
+// those beats (the fixes: double or half speed, where a "1" is, a shift, clicks fixed one by one, or a steady tempo
+// instead) and where each part starts in the recording (a mark). Times are seconds into the recording. Safe to import on
+// client and server.
 
-import { cueSay, isDynamicKind, isFreeKind, isNumberedKind, isSectionKind, isSectionVariant, layoutChart, type ChartSection, type CueSay } from "./chart";
+import { cueSay, isDynamicKind, isFreeKind, isLetteredKind, isSectionKind, isSectionVariant, layoutChart, type ChartSection, type CueSay } from "./chart";
 import { beatClickOffsets, isValidBpm, type MeterInfo } from "./music";
 
 /** A mark that isn't named yet: tapped while listening, to be named afterwards. Practice only, never said. */
@@ -22,6 +23,20 @@ export interface PracticeMark {
   dynamic: string;
   /** The click plays in this part. Off for a part to only listen to (a free intro). A free part (Worship) has none anyway. */
   click: boolean;
+  /**
+   * Whether the cue into this part, as the recording plays on into it, counts the bar before it ("Chorus 1", then "1 2 3
+   * 4"). Off: only its name is said. A jump to the part is counted in either way (the count-in of Settings).
+   */
+  count: boolean;
+}
+
+/**
+ * A click fixed by hand: where GRUV put it (`at`) and where it goes instead (`to`), in seconds into the recording as the
+ * click is heard (with the Timing shift in). `at` null: a click added by hand. `to` null: a click taken out.
+ */
+export interface ClickPin {
+  at: number | null;
+  to: number | null;
 }
 
 /** The beats found, at the speed found (1), at double (2: they were found at half the song's speed) or at half (0.5). */
@@ -50,26 +65,44 @@ export interface PracticeData {
   offbeat: boolean;
   /** In order of time. */
   marks: PracticeMark[];
+  /**
+   * Clicks fixed one by one (moved onto the band, taken out, added), in order of time: only those change, the rest stay
+   * where the beats were found. They go with the beats found, not a steady tempo, and only where the click goes as it did
+   * when they were made: at another speed or with Half a beat the clicks are elsewhere, and the fixes wait.
+   */
+  pins: ClickPin[];
   /** The recording the marks were set on, so another recording of the song can be told apart. */
   file: { name: string; duration: number } | null;
 }
 
-export const EMPTY_PRACTICE: PracticeData = { tempo: { kind: "found", scale: 1 }, one: null, shift: 0, offbeat: false, marks: [], file: null };
+export const EMPTY_PRACTICE: PracticeData = {
+  tempo: { kind: "found", scale: 1 },
+  one: null,
+  shift: 0,
+  offbeat: false,
+  marks: [],
+  pins: [],
+  file: null,
+};
 
-export const PRACTICE_LIMITS = { marks: 60, maxSeconds: 60 * 60, fileName: 120, shift: 0.2 } as const;
+export const PRACTICE_LIMITS = { marks: 60, pins: 500, maxSeconds: 60 * 60, fileName: 120, shift: 0.2 } as const;
 
 /** Rounded to the millisecond, which is as close as a mark can be set. */
 export const roundTime = (t: number) => Math.round(t * 1000) / 1000;
 
-/** A mark as it is kept: a letter only on a numbered part, a dynamic only with a part (not on a dynamic, a plain mark or the end). */
+/**
+ * A mark as it is kept: a letter only on a part that takes one (Intro, Verse, Pre-Chorus, Chorus), a dynamic only with a
+ * part (not on a dynamic, a plain mark or the end), and how its cue goes only on a named part (the others have no cue).
+ */
 export function normalizeMark(m: PracticeMark): PracticeMark {
   const named = m.kind !== UNNAMED && m.kind !== SONG_END;
   return {
     t: roundTime(m.t),
     kind: m.kind,
-    variant: named && isNumberedKind(m.kind) ? m.variant : "",
+    variant: named && isLetteredKind(m.kind) ? m.variant : "",
     dynamic: named && !isDynamicKind(m.kind) ? m.dynamic : "",
     click: m.kind === SONG_END ? true : m.click !== false,
+    count: named ? m.count !== false : true,
   };
 }
 
@@ -89,6 +122,29 @@ function parseTempo(raw: unknown): PracticeTempo | null {
   }
   if (t.kind === "steady") return isValidBpm(t.bpm) ? { kind: "steady", bpm: t.bpm } : null;
   return null;
+}
+
+/** Where a click fix is in the recording: where GRUV put its click, or where one added by hand is. For their order. */
+const pinOrder = (p: ClickPin) => p.at ?? p.to ?? 0;
+
+/** The click fixes of saved data, in order; the same click fixed twice is kept once. A reason when they can't be read. */
+function parsePins(raw: unknown): ClickPin[] | string {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) return "Invalid click fixes.";
+  if (raw.length > PRACTICE_LIMITS.pins) return `Up to ${PRACTICE_LIMITS.pins} clicks can be fixed in a recording.`;
+  const pins: ClickPin[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") return "Invalid click fixes.";
+    const { at = null, to = null } = item as Record<string, unknown>;
+    if ((at !== null && !isTime(at)) || (to !== null && !isTime(to)) || (at === null && to === null)) return "Invalid click fix.";
+    const pin = { at: at === null ? null : roundTime(at), to: to === null ? null : roundTime(to) };
+    const key = pin.at === null ? `+${pin.to}` : `${pin.at}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pins.push(pin);
+  }
+  return pins.sort((a, b) => pinOrder(a) - pinOrder(b));
 }
 
 /**
@@ -111,13 +167,14 @@ export function parsePractice(raw: unknown): Parsed<PracticeData> {
   const marks: PracticeMark[] = [];
   for (const item of r.marks) {
     if (!item || typeof item !== "object") return { ok: false, error: "Invalid marks." };
-    const { t, kind, variant = "", dynamic = "", click = true } = item as Record<string, unknown>;
+    const { t, kind, variant = "", dynamic = "", click = true, count = true } = item as Record<string, unknown>;
     if (!isTime(t)) return { ok: false, error: "Invalid mark time." };
     if (!(isSectionKind(kind) || kind === UNNAMED || kind === SONG_END)) return { ok: false, error: "Unknown part." };
     if (!isSectionVariant(variant)) return { ok: false, error: "Unknown part letter." };
     if (dynamic !== "" && !isDynamicKind(dynamic)) return { ok: false, error: "Unknown dynamic." };
     if (typeof click !== "boolean") return { ok: false, error: "Invalid click switch." };
-    marks.push(normalizeMark({ t, kind, variant, dynamic, click }));
+    if (typeof count !== "boolean") return { ok: false, error: "Invalid count switch." };
+    marks.push(normalizeMark({ t, kind, variant, dynamic, click, count }));
   }
   marks.sort((a, b) => a.t - b.t);
   for (let i = 1; i < marks.length; i++) {
@@ -125,6 +182,8 @@ export function parsePractice(raw: unknown): Parsed<PracticeData> {
   }
   const end = marks.findIndex((m) => m.kind === SONG_END);
   if (end >= 0 && end !== marks.length - 1) return { ok: false, error: "The end of the song has to be the last mark." };
+  const pins = parsePins(r.pins);
+  if (typeof pins === "string") return { ok: false, error: pins };
   let file: PracticeData["file"] = null;
   if (r.file != null) {
     const f = r.file as Record<string, unknown>;
@@ -135,7 +194,7 @@ export function parsePractice(raw: unknown): Parsed<PracticeData> {
     }
     file = { name, duration: roundTime(duration) };
   }
-  return { ok: true, value: { tempo, one: one === null ? null : roundTime(one), shift: roundTime(shift), offbeat, marks, file } };
+  return { ok: true, value: { tempo, one: one === null ? null : roundTime(one), shift: roundTime(shift), offbeat, marks, pins, file } };
 }
 
 /** The practice data saved with a song, or none when there isn't any (or it can't be read). */
@@ -204,12 +263,12 @@ export function beatBefore(beats: readonly number[], t: number): number | null {
 }
 
 /**
- * The beats the click can go on (seconds, in order): those found in the recording (or halfway between them, see
- * `offbeat`; with one between each two at double speed; half speed counts every other one, see stepOf), or a steady
- * tempo's from its "1", all moved by the shift. When the click is set to start before the first beat found (startSet),
- * the beats go back to there at the pace of the first ones: a song recorded to a click keeps its grid all through.
+ * The beats the click goes on as GRUV puts them, before any is fixed by hand: those found in the recording (or halfway
+ * between them, see `offbeat`; with one between each two at double speed; half speed counts every other one, see
+ * stepOf), or a steady tempo's from its "1", all moved by the shift. When the click is set to start before the first beat
+ * found (startSet), the beats go back to there at the pace of the first ones: a song recorded to a click keeps its grid.
  */
-export function clickBeats(found: readonly number[] | null, data: PracticeData, duration: number): number[] {
+function gridBeats(found: readonly number[] | null, data: PracticeData, duration: number): number[] {
   const out: number[] = [];
   if (data.tempo.kind === "steady") {
     const period = 60 / data.tempo.bpm;
@@ -235,6 +294,86 @@ export function clickBeats(found: readonly number[] | null, data: PracticeData, 
     return [...lead, ...out];
   }
   return out;
+}
+
+/** Two clicks closer than this are one: a fix never puts one on top of another (a click every 60 ms is 1000 BPM). */
+export const MIN_CLICK_GAP = 0.06;
+/** Whether a click at b is far enough after one at a (a click dragged right up to the limit, give or take rounding, is). */
+const roomAfter = (a: number, b: number) => b - a > MIN_CLICK_GAP - 1e-6;
+/**
+ * How far a fix looks for the click it was made on (and a quarter of a beat at most): GRUV may find a beat a few ms off
+ * where it did, after an update. Further than that it isn't the click that was fixed any more, and the fix waits.
+ */
+const PIN_REACH = 0.04;
+
+/** Which of the beats the click goes on were fixed by hand. */
+export interface BeatFixes {
+  /** Per beat: where GRUV put its click (seconds; the beat itself when it isn't fixed), or null for one added by hand. */
+  origin: (number | null)[];
+  /** Per beat: its fix (an index into the data's pins), or -1. */
+  pin: number[];
+  /** The clicks taken out by hand: where GRUV had them, and their fix. */
+  removed: { t: number; pin: number }[];
+  /** Fixes that find no click as it goes now (made at another speed, or with Half a beat): they wait. */
+  unused: number;
+}
+
+const unfixed = (beats: readonly number[], unused: number): BeatFixes => ({ origin: [...beats], pin: beats.map(() => -1), removed: [], unused });
+
+/** The clicks with the fixes in: each finds its click (the nearest within reach; of two on one click, the nearer one). */
+function applyPins(grid: readonly number[], pins: readonly ClickPin[]): { beats: number[]; fixes: BeatFixes } {
+  const fixOf = new Map<number, number>();
+  let unused = 0;
+  pins.forEach((p, k) => {
+    if (p.at === null) return;
+    const i = nearestBeat(grid, p.at);
+    if (i < 0 || Math.abs(grid[i] - p.at) > Math.min(PIN_REACH, 0.25 * gapAt(grid, i)) + 1e-6) {
+      unused++;
+      return;
+    }
+    const other = fixOf.get(i);
+    if (other !== undefined) {
+      unused++;
+      if (Math.abs(grid[i] - pins[other].at!) <= Math.abs(grid[i] - p.at)) return;
+    }
+    fixOf.set(i, k);
+  });
+  const items: { t: number; origin: number | null; pin: number }[] = [];
+  const removed: BeatFixes["removed"] = [];
+  grid.forEach((t, i) => {
+    const k = fixOf.get(i);
+    if (k === undefined) items.push({ t, origin: t, pin: -1 });
+    else if (pins[k].to === null) removed.push({ t, pin: k });
+    else items.push({ t: pins[k].to!, origin: t, pin: k });
+  });
+  pins.forEach((p, k) => {
+    if (p.at === null && p.to !== null) items.push({ t: p.to, origin: null, pin: k });
+  });
+  items.sort((a, b) => a.t - b.t);
+  // Never one click on top of another: of two this close, the one fixed by hand stays.
+  const kept: typeof items = [];
+  for (const item of items) {
+    const last = kept[kept.length - 1];
+    if (!last || roomAfter(last.t, item.t)) kept.push(item);
+    else if (item.pin >= 0 && last.pin < 0) kept[kept.length - 1] = item;
+    else if (item.pin >= 0) unused++;
+  }
+  return { beats: kept.map((x) => x.t), fixes: { origin: kept.map((x) => x.origin), pin: kept.map((x) => x.pin), removed, unused } };
+}
+
+/**
+ * The beats the click goes on (seconds, in order; see gridBeats), with the clicks fixed by hand (see PracticeData.pins),
+ * and which those are. The fixes go with the beats found only: a steady tempo is even all through.
+ */
+export function fixedBeats(found: readonly number[] | null, data: PracticeData, duration: number): { beats: number[]; fixes: BeatFixes } {
+  const grid = gridBeats(found, data, duration);
+  if (data.tempo.kind !== "found") return { beats: grid, fixes: unfixed(grid, data.pins.length) };
+  return data.pins.length ? applyPins(grid, data.pins) : { beats: grid, fixes: unfixed(grid, 0) };
+}
+
+/** The beats the click goes on (seconds, in order): see fixedBeats. */
+export function clickBeats(found: readonly number[] | null, data: PracticeData, duration: number): number[] {
+  return fixedBeats(found, data, duration).beats;
 }
 
 /** The index of the beat nearest to `t`, or -1 without beats. */
@@ -339,10 +478,7 @@ export interface CountInClick {
   slot: number;
 }
 
-/**
- * The last `bars` bars of a count-in, counted from 1 again: the cue said as the recording plays on into a part is two
- * bars at most, like a section's cue on the Play page, however long the count-in after a jump is.
- */
+/** The last `bars` bars of a count-in, counted from 1 again (a cue into a part takes one or both of its two). */
 export function lastBars(clicks: readonly CountInClick[], bars: number): CountInClick[] {
   const total = clicks.reduce((n, c) => Math.max(n, c.bar), 1);
   return total <= bars ? [...clicks] : clicks.filter((c) => c.bar > total - bars).map((c) => ({ ...c, bar: c.bar - (total - bars) }));
@@ -361,6 +497,11 @@ export interface PlanPart {
   bpm: number | null;
   /** The count-in into the part (recording time; it can start before the recording does), or null for none. */
   countIn: CountInClick[] | null;
+  /**
+   * The two bars that lead into the part, as the count-in's are found, whatever the count-in's length: what the cue into
+   * it is said over as the recording plays on into it (see partCues). Null with no count-in.
+   */
+  cueIn: CountInClick[] | null;
   /**
    * Whether the count-in also plays when the recording simply plays on into the part: when there is no click where it
    * goes (after a part with its click off, or a stretch where no beat was found), so the click doesn't come in unannounced.
@@ -390,6 +531,8 @@ export interface ClickPlan {
   average: number | null;
   /** The count-in into the first bar the click plays, for playing from the top; null with no click to count into. */
   intro: PlanIntro | null;
+  /** Which beats were fixed by hand. */
+  fixes: BeatFixes;
 }
 
 export interface PlanIntro {
@@ -411,6 +554,8 @@ export interface PlanInput {
   duration: number;
   /** Where a "1" was guessed to be in the recording, used when `data.one` is null. */
   autoOne: number | null;
+  /** Which of the beats were fixed by hand (see fixedBeats); none when not given. */
+  fixes?: BeatFixes;
 }
 
 /**
@@ -495,8 +640,9 @@ export function planClicks(input: PlanInput): ClickPlan {
     }
   }
 
-  const countInBeats = input.countInBars * perBar;
-  function countIn(a: number): CountInClick[] | null {
+  /** The count-in into beat a, `bars` long: on the beats before it, or at the part's own pace where they aren't. */
+  function countIn(a: number, bars = input.countInBars): CountInClick[] | null {
+    const countInBeats = bars * perBar;
     if (countInBeats <= 0) return null;
     let times: number[] = [];
     for (let j = countInBeats; j >= 1; j--) {
@@ -541,6 +687,7 @@ export function planClicks(input: PlanInput): ClickPlan {
     // The band's last hit is left out: pushed early or held, it says nothing about how fast the part goes.
     const paced = own.length > 2 && own[own.length - 1] + step >= n ? own.slice(0, -1) : own;
     const span = paced.length > 1 ? beats[paced[paced.length - 1]] - beats[paced[0]] : 0;
+    const ci = silent[p] || a === null ? null : countIn(a);
     return {
       from,
       to,
@@ -548,7 +695,8 @@ export function planClicks(input: PlanInput): ClickPlan {
       silent: silent[p],
       beats: own.length,
       bpm: span > 0 ? bpmAt(span / (paced.length - 1)) : null,
-      countIn: silent[p] || a === null ? null : countIn(a),
+      countIn: ci,
+      cueIn: ci && input.countInBars !== 2 ? countIn(a!, 2) : ci,
       leadIn: false,
     };
   });
@@ -623,6 +771,7 @@ export function planClicks(input: PlanInput): ClickPlan {
     even,
     average,
     intro,
+    fixes: input.fixes ?? unfixed(beats, 0),
   };
 }
 
@@ -640,10 +789,65 @@ export interface PlanSource {
 
 /** The click plan for the song's practice data. */
 export function makePlan(source: PlanSource, data: PracticeData): ClickPlan {
-  const beats = clickBeats(source.found, data, source.duration);
+  const { beats, fixes } = fixedBeats(source.found, data, source.duration);
   const cycle = source.meter.beatLengths.length * stepOf(data);
   const autoOne = data.one === null && source.guessOne ? source.guessOne(beats, cycle, data.shift) : null;
-  return planClicks({ beats, data, meter: source.meter, subdivision: source.subdivision, countInBars: source.countInBars, duration: source.duration, autoOne });
+  const { meter, subdivision, countInBars, duration } = source;
+  return planClicks({ beats, data, meter, subdivision, countInBars, duration, autoOne, fixes });
+}
+
+/** The cue said over the recording's clicks as it plays on into a part (see partCues). */
+export interface PartCue {
+  /** The clicks it is said over: bars of the part's cueIn, counted from 1. */
+  clicks: CountInClick[];
+  /** Whether the beats are counted after the name; off, only the name is said. */
+  count: boolean;
+  /**
+   * Where it is over (recording time): where the part starts, or the bar right before it for a name said two bars before
+   * with no count (that bar is the next part's cue's, if it needs it).
+   */
+  to: number;
+  /**
+   * A two-bar cue's last bar on its own, over where the part starts (the name, then the beats left; or only the name):
+   * said instead when its first bar is missed, as a count-in into the part before still plays there (a jump to it) or the
+   * recording starts after it.
+   */
+  short: CountInClick[] | null;
+}
+
+/**
+ * The cue before each part, as the recording plays on into it, as a section's cue of two bars on the Play page
+ * (buildCuePlan): its name two bars before it, then "1 2 3 4" in the bar right before. With its mark's count off only
+ * the name is said, and it leaves the bar right before to the next part's cue ("Break" | "Chorus 1" | 1 2 3 4, over a
+ * one-bar Break). No two cues overlap: where the cue before still has the bar two before, the cue takes only the bar
+ * right before (the name, then the beats left; or only the name). Null for a part with nothing said as the recording
+ * plays on into it: the first (the count-in leads into it), one without a name, one whose own count-in plays anyway (a
+ * lead-in), one with no count-in (its click off).
+ */
+export function partCues(plan: ClickPlan, marks: readonly PracticeMark[]): (PartCue | null)[] {
+  const EPS = 1e-6;
+  const { parts } = plan;
+  const named = labelMarks(marks).map((l) => l.say !== null);
+  const out: (PartCue | null)[] = parts.map(() => null);
+  let used = parts[0]?.from ?? -Infinity; // where the bars the cue before takes end (the count-in into the first part, at first)
+  parts.forEach((part, i) => {
+    const bars = part.cueIn;
+    if (i === 0 || !named[i] || part.leadIn || !bars?.length) return;
+    const count = marks[i]?.count !== false;
+    const one = lastBars(bars, 1);
+    const two = lastBars(bars, 2);
+    let cue: PartCue;
+    if (two.some((c) => c.bar === 2) && two[0].t >= used - EPS) {
+      cue = count
+        ? { clicks: two, count, to: part.from, short: one }
+        : { clicks: two.filter((c) => c.bar === 1), count, to: one[0].t, short: one };
+    } else {
+      cue = { clicks: one, count, to: part.from, short: null };
+    }
+    out[i] = cue;
+    used = cue.to;
+  });
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -697,7 +901,8 @@ export function nearestBarLine(plan: ClickPlan, t: number): number {
  * nearly always starts on a "1"). One that really starts off the bar is moved a beat in its edit.
  */
 export function markAtTap(marks: readonly PracticeMark[], plan: ClickPlan, t: number): PracticeMark[] | string {
-  return insertMark(marks, { t: nearestBarLine(plan, snapTap(plan.beats, t)), kind: UNNAMED, variant: "", dynamic: "", click: true });
+  const at = nearestBarLine(plan, snapTap(plan.beats, t));
+  return insertMark(marks, { t: at, kind: UNNAMED, variant: "", dynamic: "", click: true, count: true });
 }
 
 /** Beat i of the plan; before the first one, going back from it at the pace of the first ones. Null where there is none. */
@@ -718,9 +923,9 @@ export function stepMark(marks: readonly PracticeMark[], plan: ClickPlan, index:
 
 /**
  * The marks of a song with a chart, its bar 1 on the beat at `start`: every section as many bars later as the chart
- * says, counted along the beats (a band that speeds up is followed). After the last bar comes the end of the song; a
- * free part ends the marks (its length can't be counted). Past the last beat found, bars go on at the last pace, and
- * marks past the end of the recording are left out.
+ * says, counted along the beats (a band that speeds up is followed), its cue counted or not as in the chart. After the
+ * last bar comes the end of the song; a free part ends the marks (its length can't be counted). Past the last beat found,
+ * bars go on at the last pace, and marks past the end of the recording are left out.
  */
 export function marksFromChart(sections: readonly ChartSection[], start: number, plan: ClickPlan, duration: number): PracticeMark[] {
   const { beats, step, perBar } = plan;
@@ -737,11 +942,18 @@ export function marksFromChart(sections: readonly ChartSection[], start: number,
   const layout = layoutChart(sections);
   const marks: PracticeMark[] = [];
   for (const s of layout) {
-    marks.push({ t: at(s.startBar), kind: s.kind, variant: s.variant ?? "", dynamic: s.dynamic, click: true });
+    marks.push({
+      t: at(s.startBar),
+      kind: s.kind,
+      variant: s.variant ?? "",
+      dynamic: s.dynamic,
+      click: true,
+      count: s.count !== false,
+    });
     if (s.free) return marks.filter((m) => m.t < duration);
   }
   const end = layout[layout.length - 1];
-  if (end) marks.push({ t: at(end.endBar + 1), kind: SONG_END, variant: "", dynamic: "", click: true });
+  if (end) marks.push({ t: at(end.endBar + 1), kind: SONG_END, variant: "", dynamic: "", click: true, count: true });
   return marks.filter((m) => m.t < duration);
 }
 
@@ -838,12 +1050,190 @@ export function setOffbeat(source: PlanSource, data: PracticeData, on: boolean):
   return { ...next, one: data.one === null ? null : move(data.one), marks: data.marks.map((m) => ({ ...m, t: move(m.t) })) };
 }
 
-/** Move the whole click by `by` seconds; the marks and the "1" move with it, so they stay on their beats. */
+/**
+ * Move the whole click by `by` seconds; the marks, the "1" and the clicks fixed by hand move with it, so they stay on
+ * their beats.
+ */
 export function shiftClick(data: PracticeData, by: number): PracticeData | string {
   const shift = roundTime(data.shift + by);
   if (Math.abs(shift) > PRACTICE_LIMITS.shift + 1e-9) return `The click moves up to ${PRACTICE_LIMITS.shift * 1000} ms either way.`;
   const move = (t: number) => roundTime(Math.max(0, t + by));
-  return { ...data, shift, one: data.one === null ? null : move(data.one), marks: data.marks.map((m) => ({ ...m, t: move(m.t) })) };
+  const pins = data.pins.map((p) => ({ at: p.at === null ? null : move(p.at), to: p.to === null ? null : move(p.to) }));
+  return { ...data, shift, one: data.one === null ? null : move(data.one), marks: data.marks.map((m) => ({ ...m, t: move(m.t) })), pins };
+}
+
+// ---------------------------------------------------------------------------
+// Clicks fixed one by one: only the clicks picked change, the rest stay where the beats were found. `from` and `to` are
+// beats of the plan (the first and last picked).
+
+/** Whether the click on beat i of the plan was fixed by hand (moved, or added). */
+export function isFixed(plan: ClickPlan, i: number): boolean {
+  return (plan.fixes.pin[i] ?? -1) >= 0;
+}
+
+/** What a fix changes: beats of the plan put elsewhere (null: taken out), clicks added, clicks taken out put back (by their fix). */
+interface ClickChange {
+  moves?: { index: number; to: number | null }[];
+  adds?: number[];
+  restores?: number[];
+}
+
+/**
+ * Fix clicks: each beat changed goes where it is put (or is taken out), and only those. A mark or the "1" on a click that
+ * moves goes along (a click taken out is checked for those first, see removeClick). A click put back where GRUV had it
+ * is no fix any more. A reason instead when it can't be done: a click would pass the one next to it, too many fixes.
+ */
+function changeClicks(plan: ClickPlan, data: PracticeData, change: ClickChange): PracticeData | string {
+  if (data.tempo.kind !== "found") return "Clicks are fixed one by one while the click follows the recording.";
+  const { beats, fixes } = plan;
+  const moves = new Map<number, number | null>();
+  for (const m of change.moves ?? []) if (m.index >= 0 && m.index < beats.length) moves.set(m.index, m.to === null ? null : roundTime(m.to));
+  const adds = (change.adds ?? []).map(roundTime);
+  const restores = new Set(change.restores ?? []);
+  if (!moves.size && !adds.length && !restores.size) return data;
+
+  // The clicks keep their order (none passes the next), and none comes on top of another or before the recording.
+  const after = beats.map((t, i) => (moves.has(i) ? moves.get(i)! : t)).filter((t): t is number => t !== null);
+  for (let i = 1; i < after.length; i++) if (!roomAfter(after[i - 1], after[i])) return "A click can't go past the one next to it.";
+  const all = [...after, ...adds, ...fixes.removed.filter((r) => restores.has(r.pin)).map((r) => r.t)].sort((a, b) => a - b);
+  if (all.length && all[0] < 0) return "A click can't go before the recording starts.";
+  for (let i = 1; i < all.length; i++) if (!roomAfter(all[i - 1], all[i])) return "There's a click there already.";
+
+  // The marks and the "1" on a click that moves.
+  const on = (t: number, i: number) => Math.abs(t - beats[i]) < 0.002;
+  const follow = (t: number) => {
+    for (const [i, to] of moves) if (to !== null && on(t, i)) return to;
+    return t;
+  };
+  const marks = data.marks.map((m) => ({ ...m, t: follow(m.t) })).sort((a, b) => a.t - b.t);
+  for (let i = 1; i < marks.length; i++) if (marks[i].t - marks[i - 1].t < 0.05) return "Another mark is in the way.";
+
+  const pins: (ClickPin | null)[] = [...data.pins];
+  const extra: ClickPin[] = adds.map((t) => ({ at: null, to: t }));
+  for (const [i, to] of moves) {
+    const k = fixes.pin[i] ?? -1;
+    const origin = fixes.origin[i];
+    let pin: ClickPin | null;
+    if (origin === null) pin = to === null ? null : { at: null, to }; // a click added by hand moves, or goes
+    else if (to !== null && to === roundTime(origin)) pin = null; // back where GRUV put it
+    else pin = { at: k >= 0 ? data.pins[k].at : roundTime(origin), to };
+    if (k >= 0) pins[k] = pin;
+    else if (pin) extra.push(pin);
+  }
+  for (const k of restores) pins[k] = null;
+  const kept = [...pins.filter((p): p is ClickPin => p !== null), ...extra].sort((a, b) => pinOrder(a) - pinOrder(b));
+  if (kept.length > PRACTICE_LIMITS.pins) return `Up to ${PRACTICE_LIMITS.pins} clicks can be fixed in a recording.`;
+  return { ...data, one: data.one === null ? null : follow(data.one), marks, pins: kept };
+}
+
+/** The beats from one to another, both in. */
+const beatRange = (from: number, to: number) => Array.from({ length: Math.max(0, to - from + 1) }, (_, k) => from + k);
+
+/** How far apart the beats come around beats from..to (the middle gap of up to eight on each side), or 0. */
+function paceAround(beats: readonly number[], from: number, to: number): number {
+  const gaps: number[] = [];
+  for (let i = Math.max(1, from - 8); i <= Math.min(beats.length - 1, to + 8); i++) gaps.push(beats[i] - beats[i - 1]);
+  return gaps.length ? median(gaps) : 0;
+}
+
+/** The clicks from..to moved by `by` seconds (+ later, − earlier). */
+export function moveClicks(plan: ClickPlan, data: PracticeData, from: number, to: number, by: number): PracticeData | string {
+  return changeClicks(plan, data, { moves: beatRange(from, to).map((index) => ({ index, to: plan.beats[index] + by })) });
+}
+
+/** The clicks from..to moved half a beat earlier (-1) or later (1): off the "and" onto the beat, or the other way. */
+export function moveClicksHalf(plan: ClickPlan, data: PracticeData, from: number, to: number, by: 1 | -1): PracticeData | string {
+  const pace = paceAround(plan.beats, from, to);
+  return pace > 0 ? moveClicks(plan, data, from, to, (by * pace) / 2) : "There's no beat here to go by.";
+}
+
+/** How far from a click the band's hit it goes onto can be, at most: a fifth of a beat (the "and" is half a beat away). */
+const HIT_REACH = 0.2;
+
+/**
+ * The clicks from..to each onto the band's hit near it: the strongest within a fifth of a beat, with the Timing shift as
+ * the beats found have it. `hits` are the band's (see bandHits in beats.ts). A click with no hit that near stays.
+ */
+export function clicksToHits(
+  plan: ClickPlan,
+  data: PracticeData,
+  from: number,
+  to: number,
+  hits: readonly { t: number; height: number }[],
+): PracticeData | string {
+  const moves: { index: number; to: number }[] = [];
+  let last = -Infinity;
+  for (const index of beatRange(from, to)) {
+    const t = plan.beats[index];
+    const reach = HIT_REACH * paceAround(plan.beats, index, index);
+    let best: { t: number; height: number } | null = null;
+    for (const h of hits) if (Math.abs(h.t + data.shift - t) <= reach && (!best || h.height > best.height)) best = h;
+    const at = best ? roundTime(best.t + data.shift) : null;
+    // Two clicks never go onto one hit: the second stays.
+    if (at === null || !roomAfter(last, at)) continue;
+    last = at;
+    if (Math.abs(at - t) >= 0.001) moves.push({ index, to: at });
+  }
+  if (!moves.length) {
+    return from === to
+      ? "This click is on the band's hit already, or there's no clear hit near it."
+      : "These clicks are on the band's hits already, or there's no clear hit near them.";
+  }
+  return changeClicks(plan, data, { moves });
+}
+
+/** The clicks from..to spaced evenly from the first to the last, which stay where they are. */
+export function evenClicks(plan: ClickPlan, data: PracticeData, from: number, to: number): PracticeData | string {
+  if (to - from < 2) return "Pick three clicks or more: the first and the last stay, and the ones between are spaced evenly.";
+  const a = plan.beats[from];
+  const b = plan.beats[to];
+  const moves = beatRange(from + 1, to - 1).map((index) => ({ index, to: a + ((b - a) * (index - from)) / (to - from) }));
+  return changeClicks(plan, data, { moves });
+}
+
+/** Take out the click on beat i: one on a beat the band doesn't play (one too many). Not one a part or the bars start on. */
+export function removeClick(plan: ClickPlan, data: PracticeData, index: number): PracticeData | string {
+  const t = plan.beats[index];
+  if (t === undefined) return "That click is gone.";
+  const mark = data.marks.findIndex((m) => Math.abs(m.t - t) < 0.002);
+  if (mark >= 0) return `${labelMarks(data.marks)[mark].label} starts on this click. Move its mark first.`;
+  if (data.one !== null && Math.abs(data.one - t) < 0.002 && !hasPart(data.marks)) {
+    return "The bars are counted from this click. Tap This is 1 on another beat first.";
+  }
+  return changeClicks(plan, data, { moves: [{ index, to: null }] });
+}
+
+/** A click added halfway between beat i and the next: a beat GRUV missed. */
+export function addClick(plan: ClickPlan, data: PracticeData, index: number): PracticeData | string {
+  const a = plan.beats[index];
+  const b = plan.beats[index + 1];
+  if (a === undefined || b === undefined) return "A click is added between two others: pick the one before where it goes.";
+  if (!roomAfter(a, (a + b) / 2) || !roomAfter((a + b) / 2, b)) return "There's no room for a click between these two.";
+  return changeClicks(plan, data, { adds: [(a + b) / 2] });
+}
+
+/** Put back a click taken out by hand (by its fix). */
+export function restoreClick(plan: ClickPlan, data: PracticeData, pin: number): PracticeData | string {
+  return changeClicks(plan, data, { restores: [pin] });
+}
+
+/** The clicks from..to back where GRUV put them (one added by hand goes), and those taken out between them back in. */
+export function resetClicks(plan: ClickPlan, data: PracticeData, from: number, to: number): PracticeData | string {
+  const moves = beatRange(from, to)
+    .filter((i) => isFixed(plan, i))
+    .map((index) => ({ index, to: plan.fixes.origin[index] }));
+  const lo = plan.beats[from] ?? Infinity;
+  const hi = plan.beats[to] ?? -Infinity;
+  const restores = plan.fixes.removed.filter((r) => r.t >= lo - 0.001 && r.t <= hi + 0.001).map((r) => r.pin);
+  if (!moves.length && !restores.length) return from === to ? "This click is where GRUV put it." : "These clicks are where GRUV put them.";
+  return changeClicks(plan, data, { moves, restores });
+}
+
+/** Every click back where GRUV put it: no fixes left (those that wait, made at another speed, go too). */
+export function resetAllClicks(plan: ClickPlan, data: PracticeData): PracticeData {
+  const moves = plan.beats.map((_, i) => i).filter((i) => isFixed(plan, i)).map((index) => ({ index, to: plan.fixes.origin[index] }));
+  const back = changeClicks(plan, data, { moves, restores: plan.fixes.removed.map((r) => r.pin) });
+  return { ...(typeof back === "string" ? data : back), pins: [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -857,8 +1247,9 @@ export interface MarksChart {
 
 /**
  * The song's chart from its marks: each named part as many bars as the click counts in it here (along the beats, so a
- * band that speeds up or drags is counted right), up to the end of the song. A free part ends the chart. A reason
- * instead when it can't be made: a mark not named yet, no beat to count on, too many parts or bars.
+ * band that speeds up or drags is counted right), its cue counted or not as the mark has it, up to the end of the song. A
+ * free part ends the chart. A reason instead when it can't be made: a mark not named yet, no beat to count on, too many
+ * parts or bars.
  */
 export function chartFromMarks(
   plan: ClickPlan,
@@ -891,7 +1282,7 @@ export function chartFromMarks(
     const part = plan.parts[i];
     const label = labels[i].label;
     if (isFreeKind(m.kind)) {
-      sections.push({ kind: m.kind, bars: 0, variant: "", dynamic: m.dynamic });
+      sections.push({ kind: m.kind, bars: 0, variant: "", dynamic: m.dynamic, count: m.count });
       if (i + 1 < upTo) notes.push(`The chart ends at ${label}, a free part: the parts after it are left out.`);
       break;
     }
@@ -913,7 +1304,7 @@ export function chartFromMarks(
     }
     if (bars > limits.sectionBars) return `${label} is ${bars} bars long, and a part of a chart can be up to ${limits.sectionBars}. Mark where the next part starts.`;
     if (!m.click) notes.push(`${label} has its click off here, but on the Play page the click plays through it.`);
-    sections.push({ kind: m.kind, bars, variant: m.variant, dynamic: m.dynamic });
+    sections.push({ kind: m.kind, bars, variant: m.variant, dynamic: m.dynamic, count: m.count });
     total += bars;
   }
   if (endAt < 0 && !isFreeKind(sections[sections.length - 1]?.kind ?? "")) {

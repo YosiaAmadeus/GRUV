@@ -3,7 +3,7 @@
 // Server actions are public POST endpoints: every argument is validated and every
 // query is scoped to the signed-in user, so one user can never touch another's data.
 
-import type { Prisma } from "@prisma/client";
+import type { Prisma, TrackSection } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions, isAllowedEmail } from "@/lib/auth";
 import { parsePractice } from "@/lib/practice";
@@ -18,6 +18,16 @@ class UserError extends Error {}
 
 const ok = <T>(data: T): ActionResult<T> => ({ ok: true, data });
 const fail = (error: string): ActionResult<never> => ({ ok: false, error });
+
+/** A chart section as it is copied to another song: all of it but its ids. */
+const copySection = (s: TrackSection) => ({
+  order: s.order,
+  kind: s.kind,
+  variant: s.variant,
+  dynamic: s.dynamic,
+  count: s.count,
+  bars: s.bars,
+});
 
 async function currentUserId(): Promise<string | null> {
   const session = await getServerSession(authOptions);
@@ -114,7 +124,7 @@ export async function duplicateSetlist(id: unknown): Promise<ActionResult<{ id: 
               order: i,
               notes: { create: t.notes.map((n) => ({ bar: n.bar, text: n.text })) },
               sections: {
-                create: t.sections.map((s) => ({ order: s.order, kind: s.kind, variant: s.variant, dynamic: s.dynamic, bars: s.bars })),
+                create: t.sections.map(copySection),
               },
             })),
           },
@@ -189,7 +199,7 @@ export async function copyTrack(trackId: unknown, setlistId: unknown): Promise<A
           order: (last._max.order ?? -1) + 1,
           setlistId: setlist.id,
           notes: { create: source.notes.map((n) => ({ bar: n.bar, text: n.text })) },
-          sections: { create: source.sections.map((s) => ({ order: s.order, kind: s.kind, variant: s.variant, dynamic: s.dynamic, bars: s.bars })) },
+          sections: { create: source.sections.map(copySection) },
         },
         select: { id: true },
       });
@@ -243,7 +253,15 @@ export async function saveTrackChart(trackId: unknown, input: unknown): Promise<
       await tx.track.update({ where: { id: track.id }, data: { noteMode } });
       if (sections.length) {
         await tx.trackSection.createMany({
-          data: sections.map((s, order) => ({ trackId: track.id, order, kind: s.kind, variant: s.variant ?? "", dynamic: s.dynamic ?? "", bars: s.bars })),
+          data: sections.map((s, order) => ({
+            trackId: track.id,
+            order,
+            kind: s.kind,
+            variant: s.variant ?? "",
+            dynamic: s.dynamic ?? "",
+            count: s.count !== false,
+            bars: s.bars,
+          })),
         });
       }
       if (notes.length) {

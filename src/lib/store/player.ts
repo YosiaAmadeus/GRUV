@@ -14,7 +14,7 @@ import {
   type Subdivision,
 } from "@/lib/music";
 import type { SetlistWithTracks, Track } from "@/lib/types";
-import { buildCuePlan, isFreeKind, layoutChart } from "@/lib/chart";
+import { buildCuePlan, isFreeKind, layoutChart, type ChartSection } from "@/lib/chart";
 import { useLibrary } from "./library";
 import { useSettings } from "./settings";
 import { toast } from "./toast";
@@ -236,11 +236,11 @@ export const usePlayer = create<PlayerState>()(
       refreshPlan: () => {
         const s = get();
         const track = loadedTrack();
-        const { countInBars } = useSettings.getState();
         // Compared by content: every save reloads the whole library, which hands out new song objects even when this
         // song didn't change. Rebuilding the plan then would also forget that the chart's end was already answered.
-        const sections = track?.sections?.map((x) => `${x.kind}:${x.variant ?? ""}:${x.dynamic ?? ""}:${x.bars}`).join("|") ?? "";
-        const inputs = [track?.id ?? null, track?.noteMode ?? null, sections, s.guideOff, s.countIn, countInBars];
+        const sections =
+          track?.sections?.map((x: ChartSection) => `${x.kind}:${x.variant ?? ""}:${x.dynamic ?? ""}:${x.bars}:${x.count !== false}`).join("|") ?? "";
+        const inputs = [track?.id ?? null, track?.noteMode ?? null, sections, s.guideOff, s.countIn];
         if (inputs.length === planInputs.length && inputs.every((v, i) => v === planInputs[i])) return;
         planInputs = inputs;
         // Spoken cues and the end of the chart only follow songs that count bars, and only until the song has been interrupted.
@@ -248,7 +248,7 @@ export const usePlayer = create<PlayerState>()(
           engine().setCuePlan(null);
           return;
         }
-        engine().setCuePlan(buildCuePlan(layoutChart(track.sections), countInBars, s.countIn));
+        engine().setCuePlan(buildCuePlan(layoutChart(track.sections), s.countIn));
       },
       chartEnded: () => {
         // The last bar of the chart has played. A chart that ends in a free part (Worship) hands over to the band: the guide

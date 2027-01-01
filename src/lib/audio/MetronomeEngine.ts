@@ -15,7 +15,7 @@ export interface TickEvent {
   countIn: boolean;
   /** Count-in word shown on screen ("INTRO", or the song's first section "VERSE", then "2", "•"); null outside the count-in. */
   countText: string | null;
-  /** True on the two bars that lead into the next section, while its name is said and the beats are counted. */
+  /** True on the bars that lead into the next section (two, or one), while its name is said and the beats are counted. */
   cueing: boolean;
   /** What that cue says right now ("CHORUS 3", then "1", "2" ...), to show on screen; null outside a cue. */
   cueText: string | null;
@@ -797,8 +797,8 @@ export class MetronomeEngine {
   private playBarCue(time: number, cue: BarCue, beatInBar: number) {
     const beats = this.meter.beatLengths.length;
     if (cue.say && beatInBar === 1) {
-      // The name has until its section starts: this one bar when the count shares it, else this bar and the count bar.
-      this.phraseEnd = this.sayName(time, cue.say, (cue.count ? 1 : 2) * this.barSeconds());
+      // The name has until its section starts: this bar, and the count bar after it when there is one.
+      this.phraseEnd = this.sayName(time, cue.say, (cue.room ?? 1) * this.barSeconds());
       return;
     }
     // With a one-bar cue the count follows the name, so a beat that falls inside the name is left out.

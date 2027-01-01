@@ -2,16 +2,17 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { getPractice } from "@/lib/audio/engine";
 import type { PracticeTick } from "@/lib/audio/PracticePlayer";
-import { ANALYSIS_VERSION, analyzeChannels, guessOne, trackBeats, type OnsetEnvelope } from "@/lib/beats";
+import { ANALYSIS_VERSION, analyzeChannels, bandHits, beatHeight, guessOne, trackBeats, type OnsetEnvelope } from "@/lib/beats";
 import { clampBpm, coerceSubdivision, isSupportedSig, meterInfo } from "@/lib/music";
 import {
   chartFrom,
+  clicksToHits,
   labelMarks,
-  lastBars,
   makePlan,
   markAtTap,
   moveMark,
   oneAtTap,
+  partCues,
   partRange,
   readPractice,
   roundTime,
@@ -62,6 +63,8 @@ interface PracticeState extends PracticeValues {
   pausedAt: number;
   /** The mark whose part repeats, or null. */
   loop: number | null;
+  /** The bars a click is being fixed in, played over and over instead (see loopStretch), or null. */
+  stretch: { from: number; to: number } | null;
   /** The song's practice data as edited here, until it is saved (null: what the song has saved applies). */
   draft: PracticeData | null;
 
@@ -112,6 +115,12 @@ interface PracticeState extends PracticeValues {
   setSteady: (bpm: number | null) => void;
   /** Move the whole click (seconds). */
   nudgeShift: (by: number) => void;
+  /** Fix clicks one by one (see the click fixes in practice.ts). Returns whether it was done; if not, it says why. */
+  fixClicks: (change: (plan: ClickPlan, data: PracticeData) => PracticeData | string) => boolean;
+  /** The clicks from..to (beats of the plan) each onto the band's hit near it (see clicksToHits). */
+  clicksToHits: (from: number, to: number) => boolean;
+  /** Play a stretch of the recording over and over, from its start (the bars a click is fixed in); null stops that. */
+  loopStretch: (range: { from: number; to: number } | null) => void;
   /** Give the player the click and loop that go with the song as it is now. */
   sync: () => void;
 }
@@ -141,7 +150,7 @@ export function practiceMeter(track: Track) {
 let envelope: OnsetEnvelope | null = null;
 /** Changes with `envelope`, so the plan is made again. */
 let envelopeId = 0;
-let tracked: { env: OnsetEnvelope; hint: number; unit: 4 | 8; beats: number[] | null } | null = null;
+let tracked: { env: OnsetEnvelope; hint: number; unit: 4 | 8; beats: number[] | null; typical?: number } | null = null;
 /** The look for the beat under way; a newer one (or another recording) stops it. */
 let job = 0;
 /** The decoded recording that is open, to look for its beat. */
@@ -163,6 +172,23 @@ function foundBeats(track: Track, data: PracticeData): number[] | null {
     tracked = { env, hint, unit, beats: trackBeats(env, hint, unit) };
   }
   return tracked.beats;
+}
+
+/** Where new sounds start in the open recording (see beats.ts), or null: to draw the band's hits under the clicks. */
+export function practiceEnvelope(): OnsetEnvelope | null {
+  return envelope;
+}
+
+/**
+ * How strong the band's hit on a typical beat of the open recording is (0 when its beat isn't found yet), and its hits
+ * from one time to another (seconds): to fix a click by hand.
+ */
+export function practiceHits(from: number, to: number): { typical: number; hits: { t: number; height: number }[] } {
+  const env = envelope;
+  const beats = env && tracked?.env === env ? tracked.beats : null;
+  if (!env || !tracked || !beats?.length) return { typical: 0, hits: [] };
+  tracked.typical ??= beatHeight(env, beats);
+  return { typical: tracked.typical, hits: bandHits(env, from, to, tracked.typical) };
 }
 
 function sourceFor(track: Track, data: PracticeData): PlanSource {
@@ -330,6 +356,7 @@ export const usePractice = create<PracticeState>()(
         tick: null,
         pausedAt: 0,
         loop: null,
+        stretch: null,
         draft: null,
 
         enter: () => {
@@ -346,7 +373,8 @@ export const usePractice = create<PracticeState>()(
           get().pause();
           saveNow();
           player().setRecording(null);
-          set({ trackId, status: trackId ? "loading" : "none", recording: null, error: null, draft: null, loop: null, pausedAt: 0, tick: null });
+          const status = trackId ? "loading" : "none";
+          set({ trackId, status, recording: null, error: null, draft: null, loop: null, stretch: null, pausedAt: 0, tick: null });
           void open();
         },
         addRecording: async (file) => {
@@ -380,7 +408,8 @@ export const usePractice = create<PracticeState>()(
           if (get().trackId !== track.id) return;
           player().setRecording(buffer);
           openBuffer = buffer;
-          set({ status: "ready", recording: { name: file.name, size: file.size, duration: buffer.duration }, loop: null, pausedAt: 0 });
+          const recording = { name: file.name, size: file.size, duration: buffer.duration };
+          set({ status: "ready", recording, loop: null, stretch: null, pausedAt: 0 });
           if (!kept) toast.error("There's no room to keep this recording on the device. It plays now, but you'll need to add it again next time.");
           // The marks belong to this recording when there are none yet, or they were set on it.
           const current = practiceDataOf(track, get().draft);
@@ -401,7 +430,7 @@ export const usePractice = create<PracticeState>()(
           forgetBeat();
           openBuffer = null;
           player().setRecording(null);
-          set({ status: "missing", recording: null, loop: null, pausedAt: 0, tick: null });
+          set({ status: "missing", recording: null, loop: null, stretch: null, pausedAt: 0, tick: null });
           get().sync();
         },
         findBeat: () => {
@@ -418,8 +447,14 @@ export const usePractice = create<PracticeState>()(
           const plan = get().plan;
           const marks = track ? practiceDataOf(track, s.draft).marks : [];
           const range = s.loop !== null && plan ? partRange(plan, marks, s.loop) : null;
-          // A part starts from its count-in: a loop the recording doesn't stand in yet.
-          const started = range && (s.pausedAt < range.from || s.pausedAt >= range.to) ? player().playMark(s.loop!) : startFrom(plan, s.pausedAt);
+          const stretch = s.stretch;
+          // A part starts from its count-in: a loop the recording doesn't stand in yet. The bars a click is fixed in
+          // start from their first beat, as they go round.
+          const started = stretch
+            ? player().play(s.pausedAt >= stretch.from && s.pausedAt < stretch.to ? s.pausedAt : stretch.from)
+            : range && (s.pausedAt < range.from || s.pausedAt >= range.to)
+              ? player().playMark(s.loop!)
+              : startFrom(plan, s.pausedAt);
           if (!started) toast.error("Audio isn't available in this browser.");
         },
         pause: () => player().pause(),
@@ -437,11 +472,12 @@ export const usePractice = create<PracticeState>()(
           if (s.status !== "ready") return;
           if (usePlayer.getState().playing) usePlayer.getState().stop();
           if (s.loop !== null && s.loop !== index) set({ loop: index });
+          if (s.stretch) set({ stretch: null }); // a part, not the bars a click was fixed in
           get().sync();
           if (!player().playMark(index)) toast.error("Audio isn't available in this browser.");
         },
         setLoop: (index) => {
-          set({ loop: index });
+          set({ loop: index, stretch: null });
           get().sync();
           const s = get();
           const track = practiceTrack(s.trackId);
@@ -555,6 +591,33 @@ export const usePractice = create<PracticeState>()(
           const c = current();
           if (c) apply(shiftClick(c.data, by), (data) => get().edit(() => data));
         },
+        fixClicks: (change) => {
+          const c = current();
+          if (!c) return false;
+          const result = change(c.plan, c.data);
+          if (typeof result === "string") {
+            toast.info(result);
+            return false;
+          }
+          if (result !== c.data) get().edit(() => result);
+          return true;
+        },
+        clicksToHits: (from, to) => {
+          const c = current();
+          if (!c) return false;
+          const { hits } = practiceHits((c.plan.beats[from] ?? 0) - 1, (c.plan.beats[to] ?? 0) + 1);
+          return get().fixClicks((plan, data) => clicksToHits(plan, data, from, to, hits));
+        },
+        loopStretch: (wanted) => {
+          const from = Math.max(0, wanted?.from ?? 0);
+          const to = Math.min(player().duration, wanted?.to ?? 0);
+          const range = wanted && to - from >= 0.1 ? { from, to } : null;
+          set({ stretch: range });
+          get().sync();
+          if (!range) return;
+          if (usePlayer.getState().playing) usePlayer.getState().stop();
+          if (!player().play(range.from)) toast.error("Audio isn't available in this browser.");
+        },
 
         sync: () => {
           const s = get();
@@ -576,16 +639,14 @@ export const usePractice = create<PracticeState>()(
             set({ plan });
           }
           const perBar = plan.perBar;
+          const cues = partCues(plan, data.marks);
           player().setTimeline({
             key: `${key}|${s.spoken}`,
             clicks: plan.clicks,
-            parts: plan.parts.map((p) => ({
-              from: p.from,
-              bars: !p.silent && p.beats > 0 && p.beats % perBar === 0 ? p.beats / perBar : null,
-              countIn: p.countIn,
-              leadIn: p.leadIn,
-              cue: p.countIn && lastBars(p.countIn, 2),
-            })),
+            parts: plan.parts.map((p, i) => {
+              const bars = !p.silent && p.beats > 0 && p.beats % perBar === 0 ? p.beats / perBar : null;
+              return { from: p.from, bars, countIn: p.countIn, leadIn: p.leadIn, cue: cues[i] };
+            }),
             intro: plan.intro,
             meter: source.meter,
             spoken: s.spoken,
@@ -593,7 +654,7 @@ export const usePractice = create<PracticeState>()(
           });
           const range = s.loop !== null ? partRange(plan, data.marks, s.loop) : null;
           if (s.loop !== null && !range) set({ loop: null });
-          player().setLoop(range);
+          player().setLoop(s.stretch ?? range);
         },
       };
     },

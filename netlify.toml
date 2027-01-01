@@ -9,3 +9,10 @@
   to = "https://gruv.web.id/:splat"
   status = 301
   force = true
+
+# The site's own Netlify address. Deploy previews have an address of their own (deploy-preview-1--gruv-live.netlify.app), so they still open.
+[[redirects]]
+  from = "https://gruv-live.netlify.app/*"
+  to = "https://gruv.web.id/:splat"
+  status = 301
+  force = true

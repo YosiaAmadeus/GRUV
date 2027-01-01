@@ -15,7 +15,7 @@ import {
   dynamicKinds,
   isDynamicKind,
   isFreeKind,
-  isNumberedKind,
+  isLetteredKind,
   layoutChart,
   type ChartSection,
   type LaidOutSection,
@@ -41,6 +41,8 @@ interface SectionRow {
   /** "" or a dynamic: said with the part ("Verse 2, all in"), or the whole section when there is no part. */
   dynamic: string;
   bars: string;
+  /** Whether its cue counts "1 2 3 4" after the name (see ChartSection.count). */
+  count: boolean;
 }
 interface NoteRow {
   key: number;
@@ -65,13 +67,15 @@ const EMPTY_SECTION = "A marked section has no part and no dynamic. Pick one of 
 const previewBars = (r: SectionRow) => (isFree(r) ? 0 : Math.min(LIMITS.sectionBarsMax, Math.max(1, toInt(r.bars) ?? 1)));
 /** The section as it is saved: a part with its dynamic, or a dynamic on its own (then the dynamic is the section's kind). */
 const toSection = (r: SectionRow, bars: number): ChartSection =>
-  r.part ? { kind: r.part, variant: r.variant, dynamic: r.dynamic, bars } : { kind: r.dynamic, variant: "", dynamic: "", bars };
+  r.part
+    ? { kind: r.part, variant: r.variant, dynamic: r.dynamic, bars, count: r.count }
+    : { kind: r.dynamic, variant: "", dynamic: "", bars, count: r.count };
 const layoutOf = (rows: SectionRow[]): LaidOutSection[] => layoutChart(rows.map((r) => toSection(r, previewBars(r))));
 /** "8 bars · 9–16", or "1 bar · 37". */
 const barSpan = (l: LaidOutSection) => `${l.bars} bar${l.bars === 1 ? "" : "s"} · ${l.startBar === l.endBar ? l.startBar : `${l.startBar}–${l.endBar}`}`;
 
 const sectionRows = (track: Track): SectionRow[] =>
-  (track.sections ?? []).map((s) => {
+  (track.sections ?? []).map((s: ChartSection) => {
     const alone = isDynamicKind(s.kind); // a dynamic with no part ("Build Up")
     return {
       key: nextKey++,
@@ -79,6 +83,7 @@ const sectionRows = (track: Track): SectionRow[] =>
       variant: s.variant ?? "",
       dynamic: alone ? s.kind : (s.dynamic ?? ""),
       bars: String(s.bars || 8),
+      count: s.count !== false,
     };
   });
 
@@ -243,7 +248,7 @@ function Editor({ track }: { track: Track }) {
     if (!row) return;
     const merged = { ...row, ...patch };
     if (patch.part !== undefined) {
-      if (!isNumberedKind(patch.part)) merged.variant = ""; // only the parts that come back in rounds take a letter
+      if (!isLetteredKind(patch.part)) merged.variant = ""; // only Intro, Verse, Pre-Chorus and Chorus take a letter
       if (isFreeKind(patch.part)) {
         // A free part has no bars, so notes pinned inside it have nowhere to go.
         const held = notes.filter((n) => n.section === key).length;
@@ -277,6 +282,7 @@ function Editor({ track }: { track: Track }) {
         variant: "",
         dynamic: "",
         bars: last && !isFree(last) ? last.bars : "8",
+        count: true,
       },
     ]);
   };
@@ -630,10 +636,12 @@ function Editor({ track }: { track: Track }) {
             <div>
               <h2 className="text-lg font-bold">{inSections ? "Chart and bar notes" : "Chart"}</h2>
               <p className="text-sm text-muted-foreground">
-                The parts of the song in order, and how many bars each one lasts. Verse, Pre-Chorus and Chorus are numbered for you when they come back,
-                and a letter (A, B ...) splits one into pieces, like Verse 2A and Verse 2B. A dynamic (All In, Build Up, Break ...) can go with a part,
-                and the cue says them together: &ldquo;Verse 2, all in&rdquo;. For a section that is only a dynamic, pick &ldquo;Dynamics only&rdquo;
-                as its part.
+                The parts of the song in order, and how many bars each one lasts. Intro, Verse, Pre-Chorus and Chorus are numbered for you when
+                they come back, and a letter (A, B ...) splits one of them into pieces, like Verse 2A and Verse 2B. A dynamic (All In, Drums In, Half
+                Time ...) can go with a part, and the cue says them together: &ldquo;Verse 2, all in&rdquo;. For a section that is only a dynamic, pick
+                &ldquo;Dynamics only&rdquo; as its part. The cue into each next section says its name two bars before it, then counts
+                &ldquo;1 2 3 4&rdquo; in the bar before; turn 1 2 3 4 off on a section to hear only its name. On a one-bar Break, the next section is
+                then counted in over the Break: &ldquo;Break&rdquo;, &ldquo;Chorus 1&rdquo;, 1 2 3 4.
                 {inSections && " A note shows on the Stage when the song reaches its bar, and stays until the next note."}
               </p>
             </div>
@@ -675,6 +683,22 @@ function Editor({ track }: { track: Track }) {
                                 {free ? "free · no bars" : layout[i] ? barSpan(layout[i]) : ""}
                               </div>
                             </div>
+                            {/* The first section has no cue of its own: the count-in leads into it. */}
+                            {i > 0 && (
+                              <button
+                                type="button"
+                                aria-pressed={r.count}
+                                aria-label="Count 1 2 3 4 before this section"
+                                title={r.count ? "The cue says the name, then counts 1 2 3 4" : "The cue only says the name"}
+                                onClick={() => editSection(r.key, { count: !r.count })}
+                                className={cn(
+                                  "h-9 shrink-0 rounded-full border px-3 font-mono text-xs font-bold touch-manipulation transition-colors",
+                                  r.count ? "border-primary/40 bg-primary-soft text-primary" : "border-border text-muted-foreground line-through",
+                                )}
+                              >
+                                1 2 3 4
+                              </button>
+                            )}
                             <Button
                               variant="ghost"
                               size="icon"
@@ -703,7 +727,7 @@ function Editor({ track }: { track: Track }) {
                                   </option>
                                 ))}
                               </Select>
-                              {!free && isNumberedKind(r.part) && (
+                              {!free && isLetteredKind(r.part) && (
                                 <Select
                                   aria-label="Letter"
                                   title="Letter, like the A in Verse 2A"

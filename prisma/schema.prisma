@@ -124,16 +124,18 @@ model TrackNote {
 
 // One part of a song's chart (Intro, Verse, Chorus ...) and how many bars it lasts. Sections play in `order`.
 model TrackSection {
-  id      String @id @default(cuid())
+  id      String  @id @default(cuid())
   trackId String
-  track   Track  @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  track   Track   @relation(fields: [trackId], references: [id], onDelete: Cascade)
   order   Int
   /// A part (Verse, Chorus ...), or a dynamic (All In, Build Up ...) when the section is only that.
-  kind    String @db.VarChar(20)
-  /// "" or a letter (A to D) that tells apart the parts of one numbered section: Verse 2A, Verse 2B.
-  variant String @default("") @db.VarChar(2)
+  kind    String  @db.VarChar(20)
+  /// "" or a letter (A to D) that splits a part into pieces: Intro A, Verse 2A, Verse 2B.
+  variant String  @default("") @db.VarChar(2)
   /// "" or the dynamic said together with the part: "Verse 2, all in". Always "" when `kind` is a dynamic itself.
-  dynamic String @default("") @db.VarChar(20)
+  dynamic String  @default("") @db.VarChar(20)
+  /// Whether the cue into this section counts the bar before it ("Chorus 1", then "1 2 3 4"). False: only the name.
+  count   Boolean @default(true)
   /// 0 for a free part (Worship).
   bars    Int
 

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Crosshair, FileAudio, Flag, LoaderCircle, MapPin, NotebookPen, Pause, Pencil, Play, Plus, Repeat, SkipBack, SkipForward, Trash2, Upload } from "lucide-react";
 import { BeatBars } from "@/components/app/BeatBars";
+import { ClickFixer } from "@/components/app/ClickFixer";
 import { ConfirmDialog, LibraryGate, PageHeader } from "@/components/app/PageBits";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -12,7 +13,7 @@ import { Select } from "@/components/ui/Select";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Switch";
 import { getPractice } from "@/lib/audio/engine";
-import { DYNAMIC_GROUPS, PART_KINDS, SECTION_VARIANTS, chartBars, dynamicKinds, isDynamicKind, isFreeKind, isNumberedKind, layoutChart, type ChartSection } from "@/lib/chart";
+import { DYNAMIC_GROUPS, PART_KINDS, SECTION_VARIANTS, chartBars, dynamicKinds, isDynamicKind, isFreeKind, isLetteredKind, layoutChart, type ChartSection } from "@/lib/chart";
 import { cn } from "@/lib/cn";
 import { MAX_BPM, MIN_BPM, bpmTyping, clampBpm, formatBpm, isValidBpm, parseBpm, sigLabel } from "@/lib/music";
 import { SONG_END, UNNAMED, chartFromMarks, formatTime, labelMarks, partAt, roundTime, type ClickPlan, type PracticeData, type PracticeMark } from "@/lib/practice";
@@ -24,28 +25,11 @@ import { PLAYING_SONG_LOCKED, isPlayingTrack } from "@/lib/store/selectors";
 import { useSettings } from "@/lib/store/settings";
 import { toast } from "@/lib/store/toast";
 import type { Track } from "@/lib/types";
+import { usePracticePosition } from "@/lib/usePracticePosition";
 import { LIMITS } from "@/lib/validation";
 
 const practice = usePractice.getState;
 const edit = (change: (data: PracticeData) => PracticeData) => practice().edit(change);
-
-/** Where the recording is, every frame while it plays. Only for small parts of the page: it renders them every frame. */
-function usePosition(): number {
-  const playing = usePractice((s) => s.playing);
-  const pausedAt = usePractice((s) => s.pausedAt);
-  const [live, setLive] = useState(0);
-  useEffect(() => {
-    if (!playing) return;
-    let id = 0;
-    const frame = () => {
-      setLive(getPractice().position());
-      id = requestAnimationFrame(frame);
-    };
-    id = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(id);
-  }, [playing]);
-  return playing ? live : pausedAt;
-}
 
 /** A part found from where the recording is (the one it is in, the nearest ...). Renders only when the answer changes. */
 function usePartAtPlayhead(find: (starts: readonly number[], t: number) => number, starts: readonly number[]): number {
@@ -229,7 +213,7 @@ function RecordingCard({ track, data }: { track: Track; data: PracticeData }) {
 }
 
 function SeekBar({ plan, marks, duration }: { plan: ClickPlan; marks: readonly PracticeMark[]; duration: number }) {
-  const pos = usePosition();
+  const pos = usePracticePosition();
   // While a finger (or the mouse) holds the bar, it shows where it is being dragged to, not where the recording plays;
   // the recording moves there when it is let go. Arrow keys move it right away.
   const held = useRef(false);
@@ -472,6 +456,7 @@ function SteadyTempo({ track, bpm }: { track: Track; bpm: number }) {
 
 function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; plan: ClickPlan }) {
   const beat = usePractice((s) => s.beat);
+  const [fixing, setFixing] = useState(false);
   const steady = data.tempo.kind === "steady";
   const scale = data.tempo.kind === "found" ? data.tempo.scale : 1;
   const hasBeats = plan.beats.length >= 2;
@@ -509,6 +494,10 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
   // The song's tempo was only a guess: offer what the click goes at, at any speed, as it was found (100.03 too).
   const suggest = !steady && hasBeats && shown !== null && isValidBpm(shown) && Math.abs(shown - track.bpm) >= 0.01 ? shown : null;
   const offbeat = !steady && data.offbeat;
+  // Clicks fixed by hand, and fixes that find no click as it goes now (they come back with the speed they were made at).
+  const waiting = steady ? 0 : plan.fixes.unused;
+  const fixed = steady ? 0 : data.pins.length - waiting;
+  const unit = practiceMeter(track).eighthsPerBpmBeat === 1 ? 8 : 4;
 
   return (
     <section className="panel flex flex-col gap-3 p-4" aria-labelledby="click-title">
@@ -606,6 +595,22 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
               </Button>
             )}
           </div>
+          {!steady && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="eyebrow">By hand</span>
+              <Button variant={fixing ? "active" : "surface"} size="sm" aria-expanded={fixing} onClick={() => setFixing(!fixing)}>
+                <Pencil /> Fix clicks
+              </Button>
+              {(fixed > 0 || waiting > 0) && (
+                <span className="text-xs text-muted-foreground">
+                  {fixed > 0 && `${fixed} click${fixed === 1 ? "" : "s"} fixed`}
+                  {fixed > 0 && waiting > 0 && " · "}
+                  {waiting > 0 && `${waiting} fix${waiting === 1 ? " waits" : "es wait"}: made at another speed or with Half a beat`}
+                </span>
+              )}
+            </div>
+          )}
+          {!steady && fixing && <ClickFixer data={data} plan={plan} unit={unit} onClose={() => setFixing(false)} />}
         </>
       )}
 
@@ -613,7 +618,7 @@ function ClickPanel({ track, data, plan }: { track: Track; data: PracticeData; p
         <p className="text-xs text-muted-foreground">
           If the click runs at twice the song&apos;s speed (or half), use the speed buttons. If every click sits a little early or late, move them with
           Timing. If it sits right between the beats (on the &ldquo;and&rdquo;: Double speed sounds right but normal speed doesn&apos;t), turn on Half
-          a beat.
+          a beat. If only some clicks are off the band (around a fill, an accent, a held chord), fix just those with Fix clicks.
         </p>
       )}
     </section>
@@ -625,7 +630,7 @@ function MarkDialog({ data, plan, labels, index, onIndex, onClose }: { data: Pra
   if (!m) return null;
   const isLast = index === data.marks.length - 1;
   const hasEnd = data.marks.some((x, i) => x.kind === SONG_END && i !== index);
-  // As in the chart: a part (with a letter when it is numbered) and a dynamic, or a dynamic on its own.
+  // As in the chart: a part (with a letter on Intro, Verse, Pre-Chorus and Chorus) and a dynamic, or a dynamic on its own.
   const special = m.kind === UNNAMED || m.kind === SONG_END;
   const part = special ? m.kind : isDynamicKind(m.kind) ? "" : m.kind;
   const dynamic = isDynamicKind(m.kind) ? m.kind : m.dynamic;
@@ -636,7 +641,7 @@ function MarkDialog({ data, plan, labels, index, onIndex, onClose }: { data: Pra
   function setPart(value: string) {
     if (value === "") update({ kind: dynamic || "allin", variant: "", dynamic: "" });
     else if (value === UNNAMED || value === SONG_END) update({ kind: value, variant: "", dynamic: "" });
-    else update({ kind: value, variant: isNumberedKind(value) ? m.variant : "", dynamic: isDynamicKind(m.kind) ? m.kind : m.dynamic });
+    else update({ kind: value, variant: isLetteredKind(value) ? m.variant : "", dynamic: isDynamicKind(m.kind) ? m.kind : m.dynamic });
   }
   function follow(t: number | null) {
     if (t !== null) onIndex(markIndexAt(t, m.kind));
@@ -659,7 +664,7 @@ function MarkDialog({ data, plan, labels, index, onIndex, onClose }: { data: Pra
                 End of song
               </option>
             </Select>
-            {isNumberedKind(part) && (
+            {isLetteredKind(part) && (
               <Select
                 aria-label="Letter"
                 title="Letter, like the A in Verse 2A"
@@ -710,6 +715,20 @@ function MarkDialog({ data, plan, labels, index, onIndex, onClose }: { data: Pra
               <Switch checked={m.click} onCheckedChange={(v) => update({ click: v })} />
             </label>
           )}
+          {/* The first part is counted in (it names it), as is any part jumped to: the 1 2 3 4 is the cue's as the song plays on. */}
+          {!special && !isFreeKind(m.kind) && m.click && index > 0 && (
+            <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-2 px-3 py-2.5">
+              <span className="text-sm">
+                <span className="block font-semibold">1 2 3 4 before it</span>
+                <span className="text-xs text-muted-foreground">
+                  As the song plays on into it: its name two bars before, then <span className="whitespace-nowrap">1 2 3 4</span> in the bar
+                  before. Off: only its name, and on a one-bar break the next part is counted in over the break. A tap on the mark or Play
+                  from here counts it in as set in Settings.
+                </span>
+              </span>
+              <Switch checked={m.count} onCheckedChange={(v) => update({ count: v })} />
+            </label>
+          )}
         </div>
 
         <div className="flex flex-col gap-2">
@@ -756,17 +775,19 @@ function MarkDialog({ data, plan, labels, index, onIndex, onClose }: { data: Pra
   );
 }
 
-/** The song's chart as two lists compare: the same parts, letters, dynamics and bars. */
+/** The song's chart as two lists compare: the same parts, letters, dynamics, bars and cues. */
 function sameChart(a: readonly ChartSection[], b: readonly ChartSection[]) {
-  const key = (s: ChartSection) => `${s.kind}|${s.variant ?? ""}|${s.dynamic ?? ""}|${s.bars}`;
-  return a.length === b.length && a.every((s, i) => key(s) === key(b[i]));
+  // The first section's cue is the count-in, the same either way.
+  const key = (s: ChartSection, i: number) =>
+    `${s.kind}|${s.variant ?? ""}|${s.dynamic ?? ""}|${s.bars}|${i === 0 || s.count !== false}`;
+  return a.length === b.length && a.every((s, i) => key(s, i) === key(b[i], i));
 }
 
 /** "Save as chart": the marks become the song's chart for the Play page, each part as many bars as are counted here. */
 function ChartDialog({ track, data, plan, onClose }: { track: Track; data: PracticeData; plan: ClickPlan; onClose: () => void }) {
   const pending = useLibrary((s) => s.pending);
   const made = chartFromMarks(plan, data.marks, { sections: LIMITS.sectionsPerTrack, sectionBars: LIMITS.sectionBarsMax, totalBars: LIMITS.chartBarsMax });
-  const now = track.sections ?? [];
+  const now: readonly ChartSection[] = track.sections ?? [];
   const same = typeof made !== "string" && sameChart(made.sections, now);
   const layout = typeof made === "string" ? [] : layoutChart(made.sections);
 
@@ -788,7 +809,11 @@ function ChartDialog({ track, data, plan, onClose }: { track: Track; data: Pract
             {layout.map((s, i) => (
               <li key={i} className="flex items-baseline justify-between gap-3 rounded-lg bg-surface-2 px-3 py-2 text-sm">
                 <span className="min-w-0 font-semibold wrap-break-word">{s.label}</span>
-                <span className="shrink-0 font-mono text-xs text-muted-foreground">{s.free ? "free" : `${s.bars} bar${s.bars === 1 ? "" : "s"}`}</span>
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                  {i > 0 && s.count === false && <span className="line-through">1 2 3 4</span>}
+                  {i > 0 && s.count === false && " · "}
+                  {s.free ? "free" : `${s.bars} bar${s.bars === 1 ? "" : "s"}`}
+                </span>
               </li>
             ))}
           </ol>
@@ -1015,7 +1040,7 @@ function MixPanel() {
           <span className="block font-semibold">Spoken cues</span>
           <span className="text-xs text-muted-foreground">
             Says each part&apos;s name and dynamic, then counts in, before it: after a jump, in {countInBars} bar{countInBars === 1 ? "" : "s"} (set in
-            Settings), and as the song plays on into it, in {Math.min(2, countInBars)}.
+            Settings), and as the song plays on into it, in two bars (only the name where its mark has 1 2 3 4 off).
           </span>
         </label>
         <Switch id="practice-spoken" checked={spoken} onCheckedChange={(v) => practice().setSpoken(v)} />

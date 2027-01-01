@@ -112,6 +112,9 @@ function useCountInPreview() {
   return { playing, start, stop };
 }
 
+/** "1 2 3 4", kept on one line. */
+const COUNT = "1\u00a02\u00a03\u00a04";
+
 /** What GRUV does, for Settings → About: only what is built. */
 const ABOUT: { title: string; points: string[] }[] = [
   {
@@ -125,8 +128,8 @@ const ABOUT: { title: string; points: string[] }[] = [
   {
     title: "Charts and cues",
     points: [
-      "Lay a song out in sections like Verse and Chorus, with a dynamic like All In, and pin a note to any bar.",
-      "A voice counts you in (1 to 4 bars), naming the first section, and calls each next section two bars ahead: “Verse 2A, all in”.",
+      "Lay a song out in sections like Verse and Chorus, with a dynamic like All In, Drums In or Half Time, and pin a note to any bar.",
+      `A voice counts you in (1 to 4 bars), naming the first section, and calls each next section two bars ahead: “Verse 2A, all in”, then “${COUNT}”. A section's cue can say only the name: “Break”, then “Chorus 1” and ${COUNT} over a one-bar Break.`,
     ],
   },
   {
@@ -139,9 +142,10 @@ const ABOUT: { title: string; points: string[] }[] = [
   {
     title: "Practice",
     points: [
-      "Add a song's recording: GRUV finds the beat on your device (nothing is uploaded), and the click follows the band, even as it speeds up or slows down.",
+      "Add a song's recording: GRUV finds the beat on your device (nothing is uploaded), and the click follows the band, even as it speeds up or slows down. In a song recorded to a click, it stays on that click through accents and fills.",
       "Click not right? Use half or double speed, This is 1, Half a beat or Timing, or a steady tempo. Tap This is 1 in a quiet intro to start the click there.",
-      "Mark the parts to jump to or loop, each counted in with its name. The marks can become the song's chart.",
+      "Only some clicks off, around a fill or a held chord? Fix clicks moves just those, onto the band's hits or by hand, and can take one out or add one.",
+      `Mark the parts to jump to or loop, each counted in with its name. As the song plays into a part, its name comes two bars ahead, with or without the ${COUNT}. The marks can become the song's chart.`,
       "The recording stays on the device you added it on. The marks and fixes are saved with the song.",
     ],
   },
@@ -345,7 +349,7 @@ export function SettingsView() {
         <Row
           id="count-bars"
           title="Count-in length"
-          description="How many bars the count-in takes before the click starts. It opens with “Intro”, or with the first section of the song's chart, like “Verse 1, all in”; one bar just counts. A cue before each next section takes two bars at most."
+          description="How many bars the count-in takes before the click starts, and in Practice after a tap on a mark. It opens with “Intro”, or with the first section of the song's chart, like “Verse 1, all in”; one bar just counts. The cue before each next section takes two bars either way."
         >
           <Select
             id="count-bars"

@@ -1,6 +1,6 @@
 import type { CueSay } from "../chart";
 import type { MeterInfo } from "../music";
-import type { CountInClick, PlanClick } from "../practice";
+import type { CountInClick, PartCue, PlanClick } from "../practice";
 import { PHRASE_TAIL, countInBeatWord, type MetronomeEngine, type TickEvent } from "./MetronomeEngine";
 
 /**
@@ -21,10 +21,11 @@ export interface PracticeTimeline {
   /** Every click of the recording, in order. */
   clicks: PlanClick[];
   /**
-   * Per part (mark): where it starts, its bars when they are whole, the count-in into it (or none), and whether that
-   * count-in also plays when the recording plays on into the part (see PlanPart.leadIn).
+   * Per part (mark): where it starts, its bars when they are whole, the count-in into it (or none), whether that count-in
+   * also plays when the recording plays on into the part (see PlanPart.leadIn), and the cue said over the clicks when it
+   * doesn't (see partCues in practice.ts).
    */
-  parts: { from: number; bars: number | null; countIn: CountInClick[] | null; leadIn: boolean; cue: CountInClick[] | null }[];
+  parts: { from: number; bars: number | null; countIn: CountInClick[] | null; leadIn: boolean; cue: PartCue | null }[];
   /** The count-in into the first bar the click plays (see PlanIntro in practice.ts), or null. */
   intro: { to: number; countIn: CountInClick[]; part: number; leadIn: boolean } | null;
   meter: MeterInfo;
@@ -82,6 +83,10 @@ interface CountIn {
   /** Seconds from its first click to the part. */
   length: number;
   say: CueSay | null;
+  /** The beats are counted after the name; off, a cue says only the name and shows it until it is over. */
+  count: boolean;
+  /** The part whose cue it is, as the recording plays on into it; -1 for a count-in. */
+  part: number;
   /** When the part's name is over, and what the screen shows while it is said. */
   phraseEnd: number;
   name: string | null;
@@ -423,11 +428,15 @@ export class PracticePlayer {
   }
 
   /** The count-in's clicks on the context clock, its first one at `at`. */
-  private planCountIn(at: number, partFrom: number, clicks: CountInClick[], say: CueSay | null, own = true): CountIn {
+  private planCountIn(at: number, partFrom: number, clicks: CountInClick[], say: CueSay | null, own = true, count = true, part = -1): CountIn {
     const first = clicks[0].t;
     const beats: CountInBeat[] = clicks.map((c) => ({ time: at + (c.t - first), bar: c.bar, beat: c.beat, sub: c.sub, slot: c.slot }));
     const bars = clicks.reduce((n, c) => Math.max(n, c.bar), 1);
-    return { beats, next: 0, end: at + (partFrom - first), to: partFrom, clicks: own, texts: [], bars, length: partFrom - first, say, phraseEnd: 0, name: null };
+    const length = partFrom - first;
+    // With no name to say, it is counted.
+    const counted = count || !say;
+    const end = at + length;
+    return { beats, next: 0, end, to: partFrom, clicks: own, texts: [], bars, length, say, count: counted, part, phraseEnd: 0, name: null };
   }
 
   /** Schedule the count-in's (or cue's) beats that come before `horizon`. */
@@ -459,7 +468,9 @@ export class PracticePlayer {
       c.phraseEnd = this.engine.sayNameAt(b.time, c.say, c.length);
       c.name = c.say.lines.join("\n").toUpperCase();
       text = c.name;
-    } else if (c.name && b.time < c.phraseEnd - PHRASE_TAIL) {
+    } else if (c.name && (!c.count || (!c.clicks && b.bar < c.bars) || b.time < c.phraseEnd - PHRASE_TAIL)) {
+      // A cue that only names the part shows the name until it is over. A two-bar cue (not a count-in) says only the name
+      // in its first bar, as the metronome's does: "Chorus 1" | 1 2 3 4.
       text = c.name;
     } else if (tl.spoken) {
       // A part with no spoken name is counted "1, 2, 1 2 3 4": the "Intro" of the metronome's count-in would be wrong here.
@@ -509,13 +520,26 @@ export class PracticePlayer {
           this.countIn = this.planCountIn(r.ctxStart + (first - r.recFrom), lead.from, lead.countIn!, say);
         }
         // Playing on into a part over the clicks: its name (and dynamic) is said before it, then the count, as the
-        // metronome cues a section (in two bars at most). Not where its count-in plays anyway (a jump to it, a lead-in).
+        // metronome cues a section (see partCues). Not where its count-in plays anyway (a jump to it, a lead-in). Where the
+        // cue's first bar is missed (a count-in into the part before still has it, after a jump to a short part, or the
+        // recording starts after it), its last bar says it all: the name, then the beats left.
         if (tl.spoken) {
           tl.parts.forEach((part, p) => {
-            const first = part.cue?.[0]?.t;
-            if (!tl.says[p] || part.leadIn || first === undefined || first < r.clicked || first >= recUntil || first < r.recFrom || first < r.clickFrom || part.from >= r.recTo) return;
-            if (this.countIn && this.countIn.clicks && r.ctxStart + (first - r.recFrom) < this.countIn.end) return; // a count-in still has it
-            this.countIn = this.planCountIn(r.ctxStart + (first - r.recFrom), part.from, part.cue!, tl.says[p], false);
+            const cue = part.cue;
+            const say = tl.says[p];
+            if (!cue || !say || part.leadIn || part.from >= r.recTo) return;
+            for (const clicks of cue.short ? [cue.clicks, cue.short] : [cue.clicks]) {
+              const first = clicks[0].t;
+              if (first < r.clicked || first >= recUntil || first < r.recFrom || first < r.clickFrom) continue;
+              const at = r.ctxStart + (first - r.recFrom);
+              const c = this.countIn;
+              if (c && c.clicks && at < c.end - 0.001) continue; // a count-in still has it
+              if (c && !c.clicks && c.part === p && at < c.end + 0.001) continue; // its cue is being said, or has just said the name
+              // The cue into the part before starts here too (its first bar was missed): it keeps the bar, this one's last bar follows.
+              if (c && !c.clicks && c.part !== p && Math.abs(c.beats[0].time - at) < 0.001) continue;
+              this.scheduleCountIn(at, tl); // what is left before it of the one it takes over from (a long lookahead)
+              this.countIn = this.planCountIn(at, clicks === cue.short ? part.from : cue.to, clicks, say, false, cue.count, p);
+            }
           });
         }
         this.scheduleCountIn(Math.min(horizon, runEnd(r)), tl);
