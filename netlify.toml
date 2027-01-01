@@ -1,3 +1,23 @@
+# A browser that opened GRUV at an old address keeps an offline copy there that answers the page itself and can't update to a redirected file,
+# so it never sees the redirects below. On those addresses /sw.js is public/noprecache/retire-sw.js, which clears that copy. First match wins.
+[[redirects]]
+  from = "https://gruv.my.id/sw.js"
+  to = "/noprecache/retire-sw.js"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://www.gruv.my.id/sw.js"
+  to = "/noprecache/retire-sw.js"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://gruv-live.netlify.app/sw.js"
+  to = "/noprecache/retire-sw.js"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "https://gruv.my.id/*"
   to = "https://gruv.web.id/:splat"
