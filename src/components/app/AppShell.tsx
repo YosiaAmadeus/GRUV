@@ -3,13 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { signIn } from "next-auth/react";
-import { Headphones, Library, ListMusic, LogIn, Play, Settings, Sparkles, Square, Volume2, VolumeX, type LucideIcon } from "lucide-react";
+import { Headphones, Library, ListMusic, Play, Settings, Sparkles, Square, Volume2, VolumeX, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { usePlayer } from "@/lib/store/player";
 import { useUi } from "@/lib/store/ui";
 import { useAuthStatus } from "@/lib/useAuthStatus";
-import { AccountButton, UserAvatar } from "./AccountButton";
+import { AccountButton, GuestAvatar, UserAvatar } from "./AccountButton";
 import { MiniPlayer } from "./MiniPlayer";
 import { StageOverlay } from "./StageOverlay";
 
@@ -111,9 +110,14 @@ function Rail({ pathname }: { pathname: string }) {
             <UserAvatar image={session?.user?.image} name={name} className="size-6" />
           </Link>
         ) : status === "loading" ? null : (
-          <button type="button" onClick={() => signIn("google")} aria-label="Sign in" title="Sign in" className={cn(item, "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground")}>
-            <LogIn className="size-5" />
-          </button>
+          <Link
+            href="/settings"
+            aria-label="Guest, not signed in. Open settings to sign in"
+            title="Not signed in"
+            className={cn(item, "hover:bg-sidebar-accent")}
+          >
+            <GuestAvatar className="size-6" />
+          </Link>
         )}
       </div>
     </aside>
@@ -157,7 +161,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </nav>
           <div className="mt-auto flex flex-col gap-3 pt-6">
             {mini && <MiniPlayer vertical />}
-            <AccountButton showStatus />
+            <AccountButton showStatus signedOut="guest" />
           </div>
         </aside>
 
