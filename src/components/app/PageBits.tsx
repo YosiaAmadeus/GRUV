@@ -3,7 +3,7 @@
 import { LoaderCircle } from "lucide-react";
 import { useAuthStatus } from "@/lib/useAuthStatus";
 import type { ReactNode } from "react";
-import { SignInButtons } from "@/components/app/SignInButtons";
+import { SignInButton } from "@/components/app/SignInButton";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { useLibrary } from "@/lib/store/library";
@@ -45,7 +45,7 @@ export function LibraryGate({ children }: { children: ReactNode }) {
       <div className="panel flex flex-col items-start gap-3 p-6">
         <h2 className="text-lg font-bold">Sign up or sign in to see your music</h2>
         <p className="max-w-prose text-sm text-muted-foreground">Setlists and songs are saved to your account so they follow you from laptop to phone.</p>
-        <SignInButtons size="lg" />
+        <SignInButton size="lg" />
       </div>
     );
   }

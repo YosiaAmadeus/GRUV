@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ChevronLeft, ChevronRight, LoaderCircle, Save } from "lucide-react";
 import { useAuthStatus } from "@/lib/useAuthStatus";
-import { SignInButtons } from "@/components/app/SignInButtons";
+import { SignInButton } from "@/components/app/SignInButton";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { cn } from "@/lib/cn";
@@ -38,7 +38,7 @@ export function PlaySetlistPanel({ onSaveNew, saveNewDisabled }: { onSaveNew?: (
     body = (
       <div className="flex flex-col items-start gap-3 text-sm text-muted-foreground">
         <p>Sign up or sign in to load your setlists. Without an account, you can only use Free Tempo.</p>
-        <SignInButtons />
+        <SignInButton />
       </div>
     );
   } else if (status === "loading" || libStatus === "idle" || libStatus === "loading") {

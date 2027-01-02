@@ -8,7 +8,7 @@ import { getMyAccount } from "@/actions/account";
 import { UserAvatar } from "@/components/app/AccountButton";
 import { ChromeHint } from "@/components/app/InstallPrompt";
 import { PageHeader } from "@/components/app/PageBits";
-import { SignInButtons } from "@/components/app/SignInButtons";
+import { SignInButton } from "@/components/app/SignInButton";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { Select } from "@/components/ui/Select";
@@ -202,7 +202,7 @@ function AccountSection() {
         ) : (
           <div className="flex flex-col gap-3 py-4">
             <p className="text-sm text-muted-foreground">You&apos;re not signed in. Sign up or sign in to keep your setlists.</p>
-            <SignInButtons />
+            <SignInButton />
           </div>
         )}
       </Section>
