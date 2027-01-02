@@ -3,20 +3,6 @@ import GoogleProvider from "next-auth/providers/google";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import { prisma } from "./prisma";
 
-/**
- * Invite-only list, kept in the AllowedEmail table. Checked at sign-in and again on every server action,
- * so removing a row takes effect immediately. If the database can't be reached, nobody is let in.
- */
-export async function isAllowedEmail(email: string | null | undefined): Promise<boolean> {
-  if (!email) return false;
-  try {
-    const row = await prisma.allowedEmail.findUnique({ where: { email: email.toLowerCase() }, select: { email: true } });
-    return !!row;
-  } catch {
-    return false;
-  }
-}
-
 export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prisma),
   providers: [
@@ -31,8 +17,10 @@ export const authOptions: NextAuthOptions = {
     strategy: "jwt",
   },
   callbacks: {
+    // Anyone with a Google account can sign up (the first sign-in makes the account). The account is found by its email,
+    // so one without an email address is turned away. (Until 2027-01 sign-in was limited to the AllowedEmail table.)
     async signIn({ user }) {
-      return await isAllowedEmail(user.email);
+      return !!user.email;
     },
     // Expose the database user id (JWT "sub") so server actions don't have to look users up by email.
     async session({ session, token }) {

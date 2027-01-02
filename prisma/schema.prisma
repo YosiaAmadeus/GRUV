@@ -47,7 +47,7 @@ model VerificationToken {
   @@id([identifier, token])
 }
 
-// Emails that may sign in while GRUV is invite-only. Add or remove rows here instead of editing code.
+// Emails that could sign in while GRUV was invite-only (until 2027-01). Not read since sign-up opened; kept with its rows for now.
 model AllowedEmail {
   email     String   @id // always stored lowercase
   note      String?

@@ -5,7 +5,7 @@
 
 import type { Prisma, TrackSection } from "@prisma/client";
 import { getServerSession } from "next-auth";
-import { authOptions, isAllowedEmail } from "@/lib/auth";
+import { authOptions } from "@/lib/auth";
 import { parsePractice } from "@/lib/practice";
 import { prisma } from "@/lib/prisma";
 import { LIMITS, parseChartInput, parseId, parseSetlistName, parseTrackInput, parseTrackSettings } from "@/lib/validation";
@@ -32,7 +32,6 @@ const copySection = (s: TrackSection) => ({
 async function currentUserId(): Promise<string | null> {
   const session = await getServerSession(authOptions);
   const email = session?.user?.email;
-  if (!(await isAllowedEmail(email))) return null;
   if (session?.user?.id) return session.user.id;
   if (!email) return null;
   const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });

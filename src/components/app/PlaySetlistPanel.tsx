@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, LoaderCircle, LogIn, Save } from "lucide-react";
-import { signIn } from "next-auth/react";
+import { ChevronLeft, ChevronRight, LoaderCircle, Save } from "lucide-react";
 import { useAuthStatus } from "@/lib/useAuthStatus";
+import { SignInButtons } from "@/components/app/SignInButtons";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { cn } from "@/lib/cn";
@@ -37,10 +37,8 @@ export function PlaySetlistPanel({ onSaveNew, saveNewDisabled }: { onSaveNew?: (
   } else if (status === "unauthenticated") {
     body = (
       <div className="flex flex-col items-start gap-3 text-sm text-muted-foreground">
-        <p>Sign in to load your setlists. Without signing in, you can only use Free Tempo.</p>
-        <Button variant="surface" onClick={() => signIn("google")}>
-          <LogIn /> Sign in
-        </Button>
+        <p>Sign up or sign in to load your setlists. Without an account, you can only use Free Tempo.</p>
+        <SignInButtons />
       </div>
     );
   } else if (status === "loading" || libStatus === "idle" || libStatus === "loading") {

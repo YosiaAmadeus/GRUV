@@ -111,11 +111,7 @@ export function MetronomeController() {
     const url = new URL(window.location.href);
     const code = url.searchParams.get("error");
     if (!code) return;
-    toast.error(
-      code === "AccessDenied"
-        ? "This Google account isn't on the invite list for GRUV."
-        : "Sign-in didn't work. Please try again.",
-    );
+    toast.error(code === "AccessDenied" ? "This Google account has no email address GRUV can use." : "Sign-in didn't work. Please try again.");
     url.searchParams.delete("error");
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
   }, []);

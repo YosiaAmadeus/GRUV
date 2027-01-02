@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { signIn, signOut } from "next-auth/react";
-import { Check, Download, LoaderCircle, LogIn, LogOut, Square, Volume2 } from "lucide-react";
+import Link from "next/link";
+import { signOut } from "next-auth/react";
+import { Check, Download, LoaderCircle, LogOut, Square, Volume2 } from "lucide-react";
 import { getMyAccount } from "@/actions/account";
 import { UserAvatar } from "@/components/app/AccountButton";
 import { ChromeHint } from "@/components/app/InstallPrompt";
 import { PageHeader } from "@/components/app/PageBits";
+import { SignInButtons } from "@/components/app/SignInButtons";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { Select } from "@/components/ui/Select";
@@ -192,14 +194,17 @@ function AccountSection() {
   if (!session) {
     return (
       <Section title="Account">
-        <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">
-            {status === "stalled" ? "Couldn't check your sign-in. Check your connection and reload." : "You're not signed in. Sign in to keep your setlists."}
-          </p>
-          <Button onClick={() => (status === "stalled" ? window.location.reload() : signIn("google"))}>
-            {status === "stalled" ? "Reload" : <><LogIn /> Sign in</>}
-          </Button>
-        </div>
+        {status === "stalled" ? (
+          <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-muted-foreground">Couldn&apos;t check your sign-in. Check your connection and reload.</p>
+            <Button onClick={() => window.location.reload()}>Reload</Button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3 py-4">
+            <p className="text-sm text-muted-foreground">You&apos;re not signed in. Sign up or sign in to keep your setlists.</p>
+            <SignInButtons />
+          </div>
+        )}
       </Section>
     );
   }
@@ -422,7 +427,16 @@ export function SettingsView() {
               </ul>
             </div>
           ))}
-          <p className="text-xs text-muted-foreground">Made by Yosia Amadeus.</p>
+          <p className="text-xs text-muted-foreground">
+            Made by Yosia Amadeus ·{" "}
+            <Link href="/privacy" className="underline underline-offset-2 hover:text-foreground">
+              Privacy Policy
+            </Link>{" "}
+            ·{" "}
+            <Link href="/terms" className="underline underline-offset-2 hover:text-foreground">
+              Terms
+            </Link>
+          </p>
         </div>
       </Section>
 
