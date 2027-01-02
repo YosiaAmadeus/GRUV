@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { signOut } from "next-auth/react";
-import { Check, Download, LoaderCircle, LogOut, Square, Volume2 } from "lucide-react";
-import { getMyAccount } from "@/actions/account";
+import { Check, Download, LoaderCircle, LogOut, Square, Trash2, Volume2 } from "lucide-react";
+import { deleteMyAccount, getMyAccount } from "@/actions/account";
 import { UserAvatar } from "@/components/app/AccountButton";
 import { ChromeHint } from "@/components/app/InstallPrompt";
-import { PageHeader } from "@/components/app/PageBits";
+import { ConfirmDialog, PageHeader } from "@/components/app/PageBits";
 import { SignInButton } from "@/components/app/SignInButton";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
@@ -32,7 +32,10 @@ import {
   type Subdivision,
 } from "@/lib/music";
 import { isAndroidShortcutBrowser, isIosDevice, isStandalone, noopSubscribe, subscribeDisplayMode } from "@/lib/installEnv";
+import { deleteRecording } from "@/lib/recordings";
 import { useInstall } from "@/lib/store/install";
+import { useLibrary } from "@/lib/store/library";
+import { usePlayer } from "@/lib/store/player";
 import { useSettings } from "@/lib/store/settings";
 import { toast } from "@/lib/store/toast";
 import { useAuthStatus } from "@/lib/useAuthStatus";
@@ -163,10 +166,14 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** Who is signed in, since when, and the one place to sign out. */
+/** Who is signed in, since when, and the one place to sign out or delete the account. */
 function AccountSection() {
   const { session, status } = useAuthStatus();
   const [since, setSince] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const setlists = useLibrary((s) => s.setlists);
+  const libraryReady = useLibrary((s) => s.status === "ready");
 
   useEffect(() => {
     if (status !== "authenticated") return;
@@ -227,9 +234,54 @@ function AccountSection() {
           <LogOut /> Sign out
         </Button>
       </div>
+      <Row id="delete-account" title="Delete account" description="Deletes your account and everything in it, for good.">
+        <Button id="delete-account" variant="surface" className="w-full text-stop" onClick={() => setConfirmDelete(true)}>
+          <Trash2 /> Delete account
+        </Button>
+      </Row>
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Delete your account?"
+        description={
+          <>
+            Your account and everything in it will be deleted for good:{" "}
+            {libraryReady ? `${setlistCount(setlists.length)} with ${songCount(setlists)}` : "your setlists and songs"}, their charts, bar
+            notes and practice marks. The song recordings on this device go too. This can&apos;t be undone. Signing in again later starts a
+            new, empty account.
+          </>
+        }
+        confirmLabel="Delete account"
+        busy={deleting}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={deleteAccount}
+      />
     </Section>
   );
+
+  async function deleteAccount() {
+    if (deleting) return;
+    setDeleting(true);
+    if (usePlayer.getState().playing) usePlayer.getState().stop();
+    const trackIds = useLibrary.getState().setlists.flatMap((s) => s.tracks.map((t) => t.id));
+    const res = await deleteMyAccount();
+    if (!res.ok) {
+      setDeleting(false);
+      return toast.error(res.error);
+    }
+    await Promise.all(trackIds.map((id) => deleteRecording(id).catch(() => {})));
+    useLibrary.getState().clear();
+    setConfirmDelete(false);
+    setDeleting(false);
+    toast.success("Your account was deleted");
+    await signOut({ redirect: false });
+  }
 }
+
+const setlistCount = (n: number) => `${n} setlist${n === 1 ? "" : "s"}`;
+const songCount = (setlists: readonly { tracks: readonly unknown[] }[]) => {
+  const n = setlists.reduce((sum, s) => sum + s.tracks.length, 0);
+  return `${n} song${n === 1 ? "" : "s"}`;
+};
 
 // ----- install as an app
 

@@ -141,9 +141,10 @@ export default function Page() {
                 away.
               </p>
               <p>
-                To delete your whole account, email <SupportEmail /> from the address you sign in with. Your account, the information received
-                from Google and everything you made in GRUV are then deleted within 30 days. Recordings and settings on your device can be removed
-                on the Practice page or by clearing the site&apos;s data in your browser.
+                To delete your whole account, use Delete account in Settings: your account, the information received from Google and
+                everything you made in GRUV are deleted straight away, with the song recordings on that device. You can also email{" "}
+                <SupportEmail /> from the address you sign in with, and it is done within 30 days. Recordings and settings on another device can
+                be removed on the Practice page or by clearing the site&apos;s data in that browser.
               </p>
             </>
           ),
