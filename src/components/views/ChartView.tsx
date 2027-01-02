@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ArrowLeft, LoaderCircle, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, FileText, LoaderCircle, Plus, Trash2 } from "lucide-react";
+import { NotesTextDialog } from "@/components/app/NotesTextDialog";
 import { SortableList, SortableRow } from "@/components/app/Sortable";
 import { LibraryGate, PageHeader } from "@/components/app/PageBits";
 import { Button, buttonClass } from "@/components/ui/Button";
@@ -22,6 +23,7 @@ import {
 } from "@/lib/chart";
 import { formatBpm, formatDuration, meterInfo, sigLabel } from "@/lib/music";
 import { COUNT_IN_BAR } from "@/lib/notes";
+import { songNotesText } from "@/lib/notesText";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
 import { toast } from "@/lib/store/toast";
@@ -912,6 +914,7 @@ function Editor({ track }: { track: Track }) {
 
 function Content({ trackId }: { trackId: string }) {
   const track = useLibrary((s) => s.setlists.flatMap((l) => l.tracks).find((t) => t.id === trackId) ?? null);
+  const [asText, setAsText] = useState(false);
   if (!track) {
     return (
       <div className="panel flex flex-col items-start gap-3 p-6 text-sm text-muted-foreground">
@@ -924,10 +927,26 @@ function Content({ trackId }: { trackId: string }) {
   }
   return (
     <>
-      <p className="font-mono text-sm text-muted-foreground">
-        {[`${formatBpm(track.bpm)} BPM`, sigLabel(track.timeSignature, track.beatUnit), formatDuration(track.durationSec)].filter(Boolean).join(" · ")}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="font-mono text-sm text-muted-foreground">
+          {[`${formatBpm(track.bpm)} BPM`, sigLabel(track.timeSignature, track.beatUnit), formatDuration(track.durationSec)].filter(Boolean).join(" · ")}
+        </p>
+        <Button variant="surface" size="sm" onClick={() => setAsText(true)}>
+          <FileText /> Notes as text
+        </Button>
+      </div>
       <Editor key={track.id} track={track} />
+      {asText && (
+        <NotesTextDialog
+          text={songNotesText(track)}
+          description={
+            track.noteMode === "manual"
+              ? "The saved notes, one to a line, in the order they are tapped through."
+              : "The saved chart and bar notes, one line per section."
+          }
+          onClose={() => setAsText(false)}
+        />
+      )}
     </>
   );
 }

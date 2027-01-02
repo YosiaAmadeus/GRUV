@@ -2,7 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Copy, ListMusic, LoaderCircle, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Copy, FileText, ListMusic, LoaderCircle, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { NotesTextDialog } from "@/components/app/NotesTextDialog";
 import { ConfirmDialog, LibraryGate, PageHeader } from "@/components/app/PageBits";
 import { SongDialog } from "@/components/app/SongDialog";
 import { SortableTrackList } from "@/components/app/SortableTrackList";
@@ -12,6 +13,7 @@ import { Input } from "@/components/ui/Field";
 import { layoutChart } from "@/lib/chart";
 import { cn } from "@/lib/cn";
 import { formatBpm, sigLabel } from "@/lib/music";
+import { setlistNotesText } from "@/lib/notesText";
 import { useLibrary } from "@/lib/store/library";
 import { usePlayer } from "@/lib/store/player";
 import {
@@ -129,6 +131,7 @@ function Content() {
   const [nameDialog, setNameDialog] = useState<NameDialog>(null);
   const [songDialog, setSongDialog] = useState<{ track: Track | null } | null>(null);
   const [copying, setCopying] = useState(false);
+  const [asText, setAsText] = useState(false);
   const [toDelete, setToDelete] = useState<{ kind: "setlist" | "track"; id: string; label: string } | null>(null);
 
   // Derived, not synced: falls back to the first setlist when nothing (or a deleted one) is selected.
@@ -210,6 +213,9 @@ function Content() {
                   <Button variant="surface" size="sm" disabled={atSetlistLimit || lib.pending} onClick={() => void lib.duplicateSetlist(selected.id)} title={atSetlistLimit ? `Limit of ${LIMITS.setlists} setlists reached` : undefined}>
                     <Copy /> Duplicate
                   </Button>
+                  <Button variant="surface" size="sm" disabled={selected.tracks.length === 0} onClick={() => setAsText(true)}>
+                    <FileText /> Notes as text
+                  </Button>
                   <Button
                     variant="surface"
                     size="sm"
@@ -276,6 +282,13 @@ function Content() {
       </Dialog>
 
       {copying && selected && <CopySongDialog target={selected} onClose={() => setCopying(false)} />}
+      {asText && selected && (
+        <NotesTextDialog
+          text={setlistNotesText(selected.tracks)}
+          description={<>Every song in “{selected.name}”, numbered in its order: the saved chart and bar notes, one line per section.</>}
+          onClose={() => setAsText(false)}
+        />
+      )}
 
       <SongDialog
         open={!!songDialog}

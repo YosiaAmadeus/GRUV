@@ -123,6 +123,7 @@ const ABOUT: { title: string; points: string[] }[] = [
       "Each song has its own tempo (decimals too, like 72.5) and time signature.",
       "When a song's chart ends, the metronome moves on to the next song in the set.",
       "Copy a song to another setlist, with its chart and notes.",
+      "Copy or share a song's chart and bar notes as text, one line per section, or every song of a setlist at once.",
     ],
   },
   {
